@@ -940,7 +940,8 @@ static void set_trace(Debugger *dbg, char *what)
         else
             say("unknown name: %s\n", what);
     } else if (parse_address(dbg, what, &address)) {
-        add_trace(dbg, what, address, rest, what, 1, NULL);
+        add_trace(dbg, what, address, rest, what, symbols_function_start(address) == address,
+                  NULL);
     } else {
         say("unknown name: %s\n", what);
     }

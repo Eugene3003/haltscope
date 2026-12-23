@@ -110,7 +110,7 @@ A condition is any expression `p` takes. A log point prints its values each time
     (hs) c
     trace 1: CreateFileW(name = L"data.txt", access = 0x80000000, share = 0x1, security = 0x0, disposition = 3, flags = 0x80, template = 0x0)  from main+0x4a [program]
 
-About fifty Windows functions are known by their arguments: files, memory, processes, threads, DLL loading, the registry and sockets among them, such as `ReadFile`, `VirtualProtect`, `CreateProcessW`, `GetProcAddress` and `connect`. A function of your own built with `gcc -g` shows its arguments by name; for any other, the first four places arguments are passed in are shown. A trace for a DLL that is not loaded yet waits for it, and `bl` and `d` treat traces like breakpoints.
+About fifty Windows functions are known by their arguments: files, memory, processes, threads, DLL loading, the registry and sockets among them, such as `ReadFile`, `VirtualProtect`, `CreateProcessW`, `GetProcAddress` and `connect`. A function of your own built with `gcc -g` shows its arguments by name; for any other, the first four places arguments are passed in are shown. A trace for a DLL that is not loaded yet waits for it, and `bl` and `d` treat traces like breakpoints. It shows each call as it is made, not what it returns, and cuts long strings and buffers short (marked `...`).
 
 ## C++ names
 
@@ -158,7 +158,7 @@ Text is looked for both as UTF-8 and as the two-byte characters Windows uses (sh
 | Shift+F5 | stop (an attached program is let go instead) |
 | Ctrl+Shift+F5 | start the program again, keeping breakpoints |
 
-Double-click a source line or an instruction to set or remove a breakpoint, a register or a variable to change it, a thread to look at it, a breakpoint to see its source, and a stack frame to see its source and variables. Variables that changed since the program last ran are shown in red, and the Breakpoints tab lists watchpoints and log points too. The box at the bottom takes every command of the `(hs)` prompt, and what the program prints goes to the console haltscope was started from.
+Double-click a source line or an instruction to set or remove a breakpoint, a register or a variable to change it, a thread to look at it, a breakpoint to see its source, and a stack frame to see its source and variables. Variables that changed since the program last ran are shown in red, and the Breakpoints tab lists watchpoints, log points and traces too. The box at the bottom takes every command of the `(hs)` prompt, and what the program prints goes to the console haltscope was started from.
 
 ## Example
 

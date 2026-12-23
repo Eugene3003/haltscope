@@ -162,8 +162,12 @@ static void put_text(Debugger *dbg, Line *line, DWORD64 address, int wide, DWORD
         put_character(&part, c, wide);
     }
     put(line, "%s\"%s\"", wide ? "L" : "", part.used ? part.text : "");
-    if (i == most && (!is_data || length > most))
-        put(line, "...");
+    if (i == most) {                /* is there more than was shown? */
+        uint16_t next = 0;
+        if (is_data ? length > most
+                    : read_at(dbg, address + i * (wide ? 2 : 1), &next, wide ? 2 : 1) && next)
+            put(line, "...");
+    }
 }
 
 /* An IPv4 address and port, as connect takes them. */
@@ -231,6 +235,26 @@ static void put_known(Debugger *dbg, Line *line, const Registers *registers,
     }
 }
 
+/*
+ * A C++ name carries its parameter types, and the values follow it anyway: how
+ * much of it to show.
+ */
+static int name_length(const char *name)
+{
+    const char *end = strrchr(name, ')');
+    int depth = 0;
+
+    for (const char *at = end; at && at > name && !strstr(end, "::"); at--) {
+        depth += (*at == ')') - (*at == '(');
+        if (depth)
+            continue;
+        if (at - name >= 8 && memcmp(at - 8, "operator", 8) == 0)
+            break;                  /* these brackets are part of the name */
+        return (int)(at - name);
+    }
+    return (int)strlen(name);
+}
+
 /* A function of the program: its arguments by name, past the prologue. */
 static int put_named(Debugger *dbg, Line *line, DWORD thread_id)
 {
@@ -270,7 +294,7 @@ void trace_print(Debugger *dbg, DWORD thread_id, int number, const char *name, i
     put(&line, "trace %d", number);
     if (thread && thread->number != 1)
         put(&line, " in thread %d", thread->number);
-    put(&line, ": %s(", name);
+    put(&line, ": %.*s(", name_length(name), name);
 
     if (signature) {
         put_known(dbg, &line, &registers, signature);
