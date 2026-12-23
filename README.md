@@ -8,6 +8,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 
 - **Crash report:** what went wrong, where, the registers and the call stack
 - **Breakpoints:** by function name, source line or address, with conditions, or ones that only print values and run on
+- **Call tracing:** every call to a Windows function or one of your own, with its arguments
 - **Watchpoints:** stop when a variable or a piece of memory gets another value
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
@@ -46,6 +47,7 @@ Commands at the `(hs)` prompt:
 | `b <where>` | set a breakpoint |
 | `b <where> if <condition>` | stop only when the condition is true |
 | `log <where> [values] [if <condition>]` | print the values and run on, without stopping |
+| `trace <function> [if <condition>]` | print each call and its arguments, without stopping |
 | `p <expression>` | show a variable or an expression |
 | `locals [frame]` | show the arguments and local variables, here or in a caller |
 | `bl` | list breakpoints |
@@ -100,6 +102,15 @@ It looks in the current function first, then at globals. `set` changes a variabl
     log 2: i = 4, sum = 20
 
 A condition is any expression `p` takes. A log point prints its values each time the program passes, and lets it run on; text in quotes is printed as it is, and without values it says where it is.
+
+## Tracing calls
+
+    (hs) trace CreateFileW
+    trace 1 at 0x00007ffd9745fbd0 CreateFileW+0x0 [KernelBase], trace
+    (hs) c
+    trace 1: CreateFileW(name = L"data.txt", access = 0x80000000, share = 0x1, security = 0x0, disposition = 3, flags = 0x80, template = 0x0)  from main+0x4a [program]
+
+About fifty Windows functions are known by their arguments: files, memory, processes, threads, DLL loading, the registry and sockets among them, such as `ReadFile`, `VirtualProtect`, `CreateProcessW`, `GetProcAddress` and `connect`. A function of your own built with `gcc -g` shows its arguments by name; for any other, the first four places arguments are passed in are shown. A trace for a DLL that is not loaded yet waits for it, and `bl` and `d` treat traces like breakpoints.
 
 ## C++ names
 

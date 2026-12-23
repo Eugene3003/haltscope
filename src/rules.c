@@ -13,6 +13,9 @@
 
 struct HitRule {
     int is_log;
+    char *trace;                /* "trace": the function's name */
+    int at_entry;               /* ...whose breakpoint is on its first instruction */
+    const TraceSignature *signature;    /* ...and which Windows documents */
     char *condition_text;
     Expr *condition;            /* NULL: always */
     int count;
@@ -78,6 +81,7 @@ void rule_free(HitRule *rule)
         free(rule->names[i]);
         expr_free(rule->values[i]);
     }
+    free(rule->trace);
     free(rule->condition_text);
     expr_free(rule->condition);
     free(rule);
@@ -169,9 +173,29 @@ int rule_parse(const char *text, int is_log, HitRule **out, char *error, size_t 
     return 1;
 }
 
-int rule_is_log(const HitRule *rule)
+/* Turns a rule, or none, into that of a trace. 0: out of memory, and it is freed. */
+int rule_set_trace(HitRule **rule, const char *name, int at_entry,
+                   const TraceSignature *signature)
 {
-    return rule && rule->is_log;
+    if (!*rule)
+        *rule = calloc(1, sizeof **rule);
+    if (*rule)
+        (*rule)->trace = strdup(name);
+    if (!*rule || !(*rule)->trace) {
+        rule_free(*rule);
+        *rule = NULL;
+        return 0;
+    }
+    (*rule)->at_entry = at_entry;
+    (*rule)->signature = signature;
+    return 1;
+}
+
+const char *rule_kind(const HitRule *rule)
+{
+    if (rule && rule->trace)
+        return "trace";
+    return rule && rule->is_log ? "log point" : "breakpoint";
 }
 
 /* For the list of breakpoints: "log x, y if x > 1". */
@@ -182,8 +206,8 @@ void rule_describe(const HitRule *rule, char *text, size_t size)
     text[0] = '\0';
     if (!rule)
         return;
-    if (rule->is_log)
-        used += (size_t)snprintf(text, size, "log");
+    if (rule->is_log || rule->trace)
+        used += (size_t)snprintf(text, size, rule->trace ? "trace" : "log");
     for (int i = 0; i < rule->count && used < size; i++)
         used += (size_t)snprintf(text + used, size - used, "%s %s", i ? "," : "",
                                  rule->names[i]);
@@ -249,11 +273,16 @@ int rule_check(Debugger *dbg, DWORD thread_id, int number, const HitRule *rule)
         return 1;
     if (rule->condition &&
         !expr_true(&context, rule->condition, &truth, error, sizeof error)) {
-        say("breakpoint %d: cannot test \"%s\": %s\n", number, rule->condition_text, error);
+        say("%s %d: cannot test \"%s\": %s\n", rule_kind(rule), number,
+            rule->condition_text, error);
         return 1;
     }
     if (!truth)
         return 0;
+    if (rule->trace) {
+        trace_print(dbg, thread_id, number, rule->trace, rule->at_entry, rule->signature);
+        return 0;
+    }
     if (!rule->is_log)
         return 1;
     print_log(&context, number, rule);

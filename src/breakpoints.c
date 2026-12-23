@@ -230,7 +230,7 @@ void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
             bp->state = BP_DELETED;
         } else if (bp->where) {
             bp->state = BP_PENDING;
-            say("breakpoint %d waits for its DLL to be loaded again\n", i + 1);
+            say("%s %d waits for its DLL to be loaded again\n", rule_kind(bp->rule), i + 1);
         } else {
             say("breakpoint %d is gone: its DLL was unloaded\n", i + 1);
             discard(bp);

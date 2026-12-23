@@ -280,8 +280,18 @@ void find_in_memory(Debugger *dbg, const char *text);
 int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t size);
 void rule_free(HitRule *rule);
 void rule_describe(const HitRule *rule, char *text, size_t size);
-int rule_is_log(const HitRule *rule);
+const char *rule_kind(const HitRule *rule);   /* "breakpoint", "log point", "trace" */
 int rule_check(Debugger *dbg, DWORD thread_id, int number, const HitRule *rule);
+
+/* trace.c: what "trace" prints for each call */
+typedef struct {
+    const char *name, *module, *arguments;
+} TraceSignature;
+const TraceSignature *trace_signature(const char *name);      /* NULL: not known */
+void trace_print(Debugger *dbg, DWORD thread_id, int number, const char *name, int at_entry,
+                 const TraceSignature *signature);
+int rule_set_trace(HitRule **rule, const char *name, int at_entry,
+                   const TraceSignature *signature);
 
 /* watch.c: stop when the program changes a value */
 void watch_new_thread(Debugger *dbg, DWORD thread_id);

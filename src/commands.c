@@ -17,6 +17,7 @@ static const char HELP[] =
     "  b <where>      set a breakpoint: name, name+offset, file.c:line or 0x address\n"
     "                 \"b <where> if i > 3\" stops only when that is true\n"
     "  log <where> .. print values and run on, for example log square x\n"
+    "  trace <func>   print each call and its arguments, for example trace CreateFileW\n"
     "  bl             list breakpoints\n"
     "  d <number>     delete a breakpoint or watchpoint\n"
     "  watch <what>   stop when a variable, or an address, gets another value\n"
@@ -668,7 +669,7 @@ static void say_breakpoint(Debugger *dbg, int number)
     SourceLine source;
 
     symbols_describe(dbg->process, bp->address, text, sizeof text);
-    say("%s %d at %s", rule_is_log(bp->rule) ? "log point" : "breakpoint", number, text);
+    say("%s %d at %s", rule_kind(bp->rule), number, text);
     if (lines_at(dbg->process, bp->address, &source))
         say(" at %s:%d", source_name(source.file), source.line);
     rule_describe(bp->rule, text, sizeof text);
@@ -753,25 +754,16 @@ void commands_resolve_pending(Debugger *dbg, DWORD thread_id, int report)
             continue;
         } else if (!find_place(dbg, bp->where, &address)) {
             if (report)
-                say("breakpoint %d waits: there is no %s yet\n", i + 1, bp->where);
+                say("%s %d waits: there is no %s yet\n", rule_kind(bp->rule), i + 1, bp->where);
         } else if (breakpoint_plant_into(dbg, bp, address)) {
             say_breakpoint(dbg, i + 1);
         }
     }
 }
 
-/* One breakpoint, to be found again by "where". "rest" is what follows it. */
-static void add_breakpoint(Debugger *dbg, const char *where, DWORD64 address,
-                           const char *rest, int is_log)
+/* One breakpoint, to be found again by "where". Takes over the rule. */
+static void plant(Debugger *dbg, const char *where, DWORD64 address, HitRule *rule)
 {
-    char error[512];
-    HitRule *rule;
-
-    if (!rule_parse(rest, is_log, &rule, error, sizeof error)) {
-        say("%s\n", error);
-        return;
-    }
-    address = skip_prologue(dbg, where, address);
     int number = breakpoint_add(dbg, address);
     if (number < 0) {
         rule_free(rule);
@@ -782,6 +774,20 @@ static void add_breakpoint(Debugger *dbg, const char *where, DWORD64 address,
     free(bp->where);
     bp->where = place_to_remember(dbg, where, address);
     say_breakpoint(dbg, number);
+}
+
+/* The same, past the prologue; "rest" is the condition and what a log prints. */
+static void add_breakpoint(Debugger *dbg, const char *where, DWORD64 address,
+                           const char *rest, int is_log)
+{
+    char error[512];
+    HitRule *rule;
+
+    if (!rule_parse(rest, is_log, &rule, error, sizeof error)) {
+        say("%s\n", error);
+        return;
+    }
+    plant(dbg, where, skip_prologue(dbg, where, address), rule);
 }
 
 /*
@@ -853,6 +859,90 @@ static void set_breakpoint(Debugger *dbg, char *where, int is_log)
         say("unknown name or address: %s\n", where);
     } else {
         add_breakpoint(dbg, where, address, rest, is_log);
+    }
+}
+
+/* A trace at "address", for the function called "name". */
+static void add_trace(Debugger *dbg, const char *where, DWORD64 address, const char *condition,
+                      const char *name, int at_entry, const TraceSignature *signature)
+{
+    char error[512];
+    HitRule *rule;
+
+    if (!rule_parse(condition, 0, &rule, error, sizeof error))
+        say("%s\n", error);
+    else if (!rule_set_trace(&rule, name, at_entry, signature))
+        say("out of memory\n");
+    else
+        plant(dbg, where, address, rule);
+}
+
+/* A trace for a function whose DLL the program has not loaded yet. */
+static void add_waiting_trace(Debugger *dbg, const char *where, const char *condition,
+                              const TraceSignature *signature)
+{
+    char error[512];
+    HitRule *rule;
+    Breakpoint *bp = breakpoint_slot(dbg);
+
+    if (!bp) {
+        say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
+    } else if (!rule_parse(condition, 0, &rule, error, sizeof error)) {
+        say("%s\n", error);
+    } else if (!rule_set_trace(&rule, signature->name, 1, signature)) {
+        say("out of memory\n");
+    } else {
+        *bp = (Breakpoint){ .state = BP_PENDING, .rule = rule, .where = strdup(where) };
+        say("trace %d waits for %s to be loaded\n", (int)(bp - dbg->breakpoints) + 1,
+            signature->module);
+    }
+}
+
+/*
+ * "trace <function> [if <condition>]". A function of the program's own is
+ * followed by its arguments' names, a Windows one by what the table says.
+ * Changes the text given.
+ */
+static void set_trace(Debugger *dbg, char *what)
+{
+    DWORD64 address, found[MAX_SAME_NAME];
+
+    char *rest = end_of_place(what);
+    if (*rest)
+        *rest++ = '\0';
+    if (!*what) {
+        say("usage: trace <function> [if <condition>], for example trace CreateFileW\n");
+        return;
+    }
+    const char *mark = strchr(what, '!');
+    const TraceSignature *signature = trace_signature(mark ? mark + 1 : what);
+    int count = symbols_find_all(dbg->process, what, found, MAX_SAME_NAME);
+
+    if (count && symbols_function_start(found[0]) == found[0]) {    /* its own */
+        for (int i = 0; i < count && i < MAX_SAME_NAME; i++) {
+            const char *name = count > 1 ? symbols_function_name(found[i]) : what;
+            DWORD64 body = skip_prologue(dbg, name, found[i]);
+            add_trace(dbg, name, body, rest, name, body == found[i], NULL);
+        }
+    } else if (signature) {
+        /* where the work is done: calls through other DLLs arrive there too */
+        char where[256];
+        if (mark)
+            snprintf(where, sizeof where, "%s", what);
+        else
+            snprintf(where, sizeof where, "%s!%s", signature->module, signature->name);
+        if (symbols_find(dbg->process, where, &address))
+            add_trace(dbg, where, address, rest, signature->name, 1, signature);
+        else if (!symbols_module_base(dbg->process, signature->module))
+            add_waiting_trace(dbg, where, rest, signature);
+        else if (parse_address(dbg, what, &address))
+            add_trace(dbg, what, address, rest, signature->name, 1, signature);
+        else
+            say("unknown name: %s\n", what);
+    } else if (parse_address(dbg, what, &address)) {
+        add_trace(dbg, what, address, rest, what, 1, NULL);
+    } else {
+        say("unknown name: %s\n", what);
     }
 }
 
@@ -947,6 +1037,8 @@ Action commands_prompt(Debugger *dbg)
             set_breakpoint(dbg, rest, 0);
         } else if (strcmp(command, "log") == 0) {
             set_breakpoint(dbg, rest, 1);
+        } else if (strcmp(command, "trace") == 0) {
+            set_trace(dbg, rest);
         } else if (strcmp(command, "watch") == 0) {
             set_watchpoint(dbg, rest);
         } else if (is(command, "bl", "breakpoints")) {
