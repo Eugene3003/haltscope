@@ -304,8 +304,9 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
                         "only 64-bit programs are supported\n");
         dbg->quit = dbg->failed = 1;
     } else {
-        symbols_load_program(dbg->process, info->hFile,
-                             (DWORD64)(uintptr_t)info->lpBaseOfImage);
+        symbols_init(dbg->process);
+        symbols_add_module(dbg->process, info->hFile,
+                           (DWORD64)(uintptr_t)info->lpBaseOfImage, 1);
     }
     if (info->hFile)
         CloseHandle(info->hFile);
@@ -327,6 +328,30 @@ static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)
 }
 
 /* ---- the loop --------------------------------------------------------- */
+
+/*
+ * End the program while an event is still pending. We wait until it is gone:
+ * its .exe stays locked for a moment otherwise, and a rebuild would fail.
+ */
+static void kill_program(Debugger *dbg, DEBUG_EVENT *event)
+{
+    TerminateProcess(dbg->process, 1);
+    while (ContinueDebugEvent(event->dwProcessId, event->dwThreadId, DBG_CONTINUE) &&
+           WaitForDebugEvent(event, 5000)) {
+        if (event->dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && event->u.LoadDll.hFile)
+            CloseHandle(event->u.LoadDll.hFile);
+        if (event->dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+            ContinueDebugEvent(event->dwProcessId, event->dwThreadId, DBG_CONTINUE);
+            break;
+        }
+    }
+}
+
+static void release_program(HANDLE process)
+{
+    WaitForSingleObject(process, 5000);
+    CloseHandle(process);
+}
 
 static void report_start_error(const char *command_line, DWORD error)
 {
@@ -353,7 +378,6 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
     }
     /* the debug events hand us their own process and thread handles */
     CloseHandle(started.hThread);
-    CloseHandle(started.hProcess);
 
     while (!dbg.quit) {
         DWORD status = DBG_CONTINUE;
@@ -378,7 +402,7 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
             break;
         case LOAD_DLL_DEBUG_EVENT:
             symbols_add_module(dbg.process, event.u.LoadDll.hFile,
-                               (DWORD64)(uintptr_t)event.u.LoadDll.lpBaseOfDll);
+                               (DWORD64)(uintptr_t)event.u.LoadDll.lpBaseOfDll, 0);
             if (event.u.LoadDll.hFile)
                 CloseHandle(event.u.LoadDll.hFile);
             break;
@@ -400,6 +424,7 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
                 printf("program exited with code %d\n", result);
             symbols_close(dbg.process);
             ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+            release_program(started.hProcess);
             free(dbg.threads);
             return result;
         }
@@ -409,10 +434,11 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
     }
 
     /* the user quit, or we cannot debug this program: end it */
-    if (dbg.process) {
-        TerminateProcess(dbg.process, 1);
+    if (dbg.process)
         symbols_close(dbg.process);
-    }
+    if (dbg.quit && dbg.process)
+        kill_program(&dbg, &event);
+    release_program(started.hProcess);
     free(dbg.threads);
     return dbg.failed;
 }

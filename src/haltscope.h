@@ -72,9 +72,47 @@ typedef struct {
 int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out);
 void disasm_print(Debugger *dbg, DWORD64 address, int count);
 
+/* pe.c: reading a program or DLL file */
+typedef struct {
+    const unsigned char *data;
+    size_t size;
+    DWORD64 image_base;         /* the address it was linked for */
+    int bits;                   /* 32 or 64 */
+    size_t sections;            /* where the section headers start */
+    int section_count;
+    size_t symbols;             /* gcc's symbol table; 0 if stripped */
+    size_t symbol_count;
+    const char *strings;        /* the long names */
+    size_t strings_size;
+} PeFile;
+
+int pe_open(PeFile *pe, const unsigned char *data, size_t size);
+int pe_section(const PeFile *pe, int index, IMAGE_SECTION_HEADER *section);
+const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t *size);
+
+/* lines.c: which source line an address belongs to */
+typedef struct {
+    const char *file;           /* full path, as the compiler saw it */
+    int line;
+    int is_start;               /* the address is where this line begins */
+} SourceLine;
+
+void lines_add(const PeFile *pe, DWORD64 base);
+void lines_remove(DWORD64 base);
+void lines_clear(void);
+int lines_at(HANDLE process, DWORD64 address, SourceLine *out);
+int lines_find(HANDLE process, const char *file, int line, DWORD64 *address,
+               int *found_line);
+
+/* source.c */
+void source_set_program(const char *path);
+const char *source_name(const char *path);
+int source_read_line(const char *path, int number, char *text, size_t size);
+int source_list(const char *path, int first, int last, int current);
+
 /* symbols.c */
-void symbols_load_program(HANDLE process, HANDLE file, DWORD64 base);
-void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base);
+void symbols_init(HANDLE process);
+void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_program);
 void symbols_remove_module(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);

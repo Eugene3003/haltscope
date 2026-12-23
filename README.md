@@ -11,6 +11,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Stepping:** continue, or run one CPU instruction at a time
 - **Inspection:** registers, memory and call stack whenever the program is stopped
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
+- **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
 - Shows the program's `OutputDebugString` messages
 
 ## Build
@@ -38,11 +39,12 @@ Commands at the `(hs)` prompt:
 | `r` | show registers |
 | `x <where> [bytes]` | show memory, for example `x $rsp 32` |
 | `u [where] [count]` | disassemble, from the current instruction if omitted |
+| `l [where]` | list source lines around here or around `<where>` |
 | `bt` | show the call stack |
 | `q` | end the program and quit |
 | `h` | show help |
 
-`<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a `0x` address or a register (`$rsp`).
+`<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`).
 
 ## Example
 
@@ -65,7 +67,6 @@ A program that writes through a NULL pointer:
 - 64-bit programs only
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - C++ names from g++ are shown mangled
-- No source line numbers yet
 - Cannot attach to a running program, follow child processes or pause a running program (Ctrl+C ends both haltscope and the program)
 
 ## License
