@@ -121,6 +121,7 @@ int breakpoint_add_temporary(Debugger *dbg, DWORD64 address)
     unsigned char original;
 
     breakpoint_remove_temporary(dbg);
+    dbg->plan.run_to = address;
     if (breakpoint_at(dbg, address))
         return 1;
     if (!is_code(dbg->process, address) ||
@@ -153,6 +154,8 @@ int breakpoint_delete(Debugger *dbg, int number)
     Breakpoint *bp = &dbg->breakpoints[number - 1];
     breakpoint_lift(dbg, bp);
     bp->state = BP_DELETED;
+    rule_free(bp->rule);
+    bp->rule = NULL;
     return 1;
 }
 
@@ -168,6 +171,8 @@ void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
             if (bp->state == BP_SET)
                 say("breakpoint %d is gone: its DLL was unloaded\n", i + 1);
             bp->state = BP_DELETED;
+            rule_free(bp->rule);
+            bp->rule = NULL;
         }
     }
 }
@@ -180,6 +185,8 @@ void breakpoint_remove_all(Debugger *dbg)
         if (is_planted(bp)) {
             breakpoint_lift(dbg, bp);
             bp->state = BP_DELETED;
+            rule_free(bp->rule);
+            bp->rule = NULL;
         }
     }
 }

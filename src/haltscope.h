@@ -21,10 +21,13 @@ typedef struct {
 
 typedef enum { BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY } BreakpointState;
 
+typedef struct HitRule HitRule;        /* rules.c */
+
 typedef struct {
     BreakpointState state;
     DWORD64 address;
     unsigned char original;     /* the byte that int3 replaced */
+    HitRule *rule;              /* when to stop, what to print; NULL: just stop */
 } Breakpoint;
 
 /* What the user asked for at the prompt. */
@@ -55,6 +58,7 @@ typedef struct {
     const char *file;           /* the line a line step started on */
     int line;
     DWORD64 return_stack;       /* the temporary breakpoint counts from here up */
+    DWORD64 run_to;             /* where it is, or the user's one in its place */
     int entered_call;           /* the last step went into a call */
     int to_body;                /* stepping past a new function's prologue */
     int steps;
@@ -78,6 +82,8 @@ typedef struct {
     DWORD step_thread;
     int report_step;            /* the plan waits for this step */
     Breakpoint *lifted;         /* breakpoint taken out during this step */
+    DWORD waiting_thread;       /* its step waits while another passes a bp */
+    int waiting_done;           /* ...and turns out to have happened already */
     Plan plan;
 
     /* a command waiting for another thread to step off its breakpoint */
@@ -236,6 +242,12 @@ DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
 DWORD64 symbols_function_end(DWORD64 address);        /* 0: unknown */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
 void symbols_close(HANDLE process);
+
+/* rules.c: breakpoints that stop only when something is true, or only print */
+int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t size);
+void rule_free(HitRule *rule);
+void rule_describe(const HitRule *rule, char *text, size_t size);
+int rule_check(Debugger *dbg, DWORD thread_id, int number, const HitRule *rule);
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);

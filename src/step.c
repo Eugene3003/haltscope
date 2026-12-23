@@ -81,6 +81,22 @@ static void take_step(Debugger *dbg, DWORD thread_id)
         return;
     int known = disasm_at(dbg, registers.ip, &instruction);
 
+    /*
+     * A 32-bit program reaches Windows through a far jump into 64-bit code,
+     * where a single step is lost: run to where the system call returns.
+     */
+    DWORD back = 0;
+    if (known && dbg->bits == 32 && strncmp(instruction.text, "ljmp", 4) == 0 &&
+        ReadProcessMemory(dbg->process,
+                          (const void *)(uintptr_t)registers.general[REG_SP], &back,
+                          sizeof back, NULL) &&
+        breakpoint_add_temporary(dbg, back)) {
+        plan->entered_call = 0;
+        plan->return_stack = registers.general[REG_SP] + sizeof back;
+        step_prepare(dbg, thread_id, 0);
+        return;
+    }
+
     /* a "rep" instruction traps once per repetition: treat it like a call */
     if (known && goes_over_calls(plan->kind) &&
         (instruction.is_call || instruction.is_repeat) &&
@@ -182,6 +198,19 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
 
     if (!registers_read(dbg, thread_id, &registers))
         return 1;
+    if (plan->kind == PLAN_NONE)
+        return 0;
+
+    /* a breakpoint where the step arrived has its say first */
+    const Breakpoint *bp = breakpoint_at(dbg, address);
+    int line_step = plan->kind == PLAN_LINE || plan->kind == PLAN_OVER_LINE;
+    if (bp && bp->state == BP_SET &&
+        (!bp->rule || rule_check(dbg, thread_id, (int)(bp - dbg->breakpoints) + 1,
+                                 bp->rule)) &&
+        line_step) {                        /* the other plans stop here anyway */
+        print_hit(dbg, thread_id, bp);
+        return 1;
+    }
 
     switch (plan->kind) {
     case PLAN_NONE:
@@ -200,11 +229,6 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
         break;
     }
 
-    const Breakpoint *bp = breakpoint_at(dbg, address);
-    if (bp && bp->state == BP_SET) {
-        print_hit(dbg, thread_id, bp);
-        return 1;
-    }
     if (++plan->steps > MAX_LINE_STEPS) {
         say("still on the same line after %d instructions\n", MAX_LINE_STEPS);
         return 1;

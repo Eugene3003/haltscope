@@ -53,6 +53,7 @@ static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
     step_end(dbg);
     plan_cancel(dbg);
     dbg->has_pending = 0;
+    dbg->waiting_thread = 0;
     dbg->current_thread = thread_id;
 
     for (;;) {
@@ -70,6 +71,34 @@ static void advance_plan(Debugger *dbg, DWORD thread_id, DWORD64 address)
         print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     }
+}
+
+/*
+ * Let a thread get past a breakpoint that does not stop the program. Another
+ * thread may be in the middle of a step: that one is set aside meanwhile. (Not
+ * made to wait for it: its step may take as long as a system call does.)
+ */
+static void pass_breakpoint(Debugger *dbg, DWORD thread_id)
+{
+    if (dbg->stepping && thread_id != dbg->step_thread) {
+        dbg->waiting_thread = dbg->step_thread;
+        dbg->waiting_done = 0;
+        step_end(dbg);
+    }
+    step_prepare(dbg, thread_id, 0);
+}
+
+/* The breakpoint is passed: back to the step that was set aside. */
+static void resume_waiting_step(Debugger *dbg)
+{
+    DWORD thread_id = dbg->waiting_thread;
+    Registers registers;
+
+    dbg->waiting_thread = 0;
+    if (!dbg->waiting_done)
+        step_prepare(dbg, thread_id, 1);
+    else if (registers_read(dbg, thread_id, &registers))
+        advance_plan(dbg, thread_id, registers.ip);
 }
 
 /* The other thread is off its breakpoint: now the command that was waiting. */
@@ -196,9 +225,20 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
                 breakpoint_remove_temporary(dbg);
                 advance_plan(dbg, thread_id, address);
             } else {                /* another thread, or a deeper call */
-                step_prepare(dbg, thread_id, 0);
+                pass_breakpoint(dbg, thread_id);
             }
             return;
+        }
+        if (bp->rule) {
+            if (dbg->plan.kind != PLAN_NONE && address == dbg->plan.run_to &&
+                plan_is_back(dbg, thread_id)) {
+                advance_plan(dbg, thread_id, address);      /* it asks the rule */
+                return;
+            }
+            if (!rule_check(dbg, thread_id, (int)(bp - dbg->breakpoints) + 1, bp->rule)) {
+                pass_breakpoint(dbg, thread_id);            /* and on it goes */
+                return;
+            }
         }
         dbg->current_thread = thread_id;
         print_hit(dbg, thread_id, bp);
@@ -241,6 +281,10 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
                 start_pending(dbg);
             else if (report)
                 advance_plan(dbg, thread_id, address);
+            else if (dbg->waiting_thread)
+                resume_waiting_step(dbg);
+        } else if (dbg->waiting_thread && thread_id == dbg->waiting_thread) {
+            dbg->waiting_done = 1;      /* it had stepped before we set it aside */
         }
         return DBG_CONTINUE;
     }
@@ -267,6 +311,8 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         step_end(dbg);
         if (dbg->has_pending)
             start_pending(dbg);
+        else if (dbg->waiting_thread)
+            resume_waiting_step(dbg);
     }
 
     if (event->u.Exception.dwFirstChance) {
@@ -315,13 +361,19 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
 
 static void on_thread_exit(Debugger *dbg, DWORD thread_id)
 {
-    if (dbg->stepping && thread_id == dbg->step_thread)
+    int stepping = dbg->stepping && thread_id == dbg->step_thread;
+
+    if (stepping)
         step_end(dbg);
     if (dbg->plan.kind != PLAN_NONE && thread_id == dbg->plan.thread)
         plan_cancel(dbg);
+    if (thread_id == dbg->waiting_thread)
+        dbg->waiting_thread = 0;
     if (thread_id == dbg->breakin_thread)
         dbg->breakin_thread = 0;    /* Windows gives ids out again */
     remove_thread(dbg, thread_id);
+    if (stepping && dbg->waiting_thread)
+        resume_waiting_step(dbg);
 }
 
 static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)

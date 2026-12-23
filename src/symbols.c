@@ -258,6 +258,10 @@ int symbols_find(HANDLE process, const char *name, DWORD64 *address)
         }
     }
 
+    /* DbgHelp takes these for wildcards, and a row of them hangs it */
+    if (strpbrk(name, "*#"))
+        return 0;
+
     DbgHelpSymbol found = {0};
     found.info.SizeOfStruct = sizeof found.info;
     found.info.MaxNameLen = 255;

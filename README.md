@@ -7,7 +7,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 ## What it does
 
 - **Crash report:** what went wrong, where, the registers and the call stack
-- **Breakpoints:** by function name or address
+- **Breakpoints:** by function name, source line or address, with conditions, or ones that only print values and run on
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
 - **Variables:** arguments and local variables by name, and expressions such as `list->next->value`, in programs built with `gcc -g -O0`
@@ -41,6 +41,8 @@ Commands at the `(hs)` prompt:
 | Command | What it does |
 |---|---|
 | `b <where>` | set a breakpoint |
+| `b <where> if <condition>` | stop only when the condition is true |
+| `log <where> [values] [if <condition>]` | print the values and run on, without stopping |
 | `p <expression>` | show a variable or an expression |
 | `locals [frame]` | show the arguments and local variables, here or in a caller |
 | `bl` | list breakpoints |
@@ -65,6 +67,8 @@ Commands at the `(hs)` prompt:
 
 `b main` stops after the function's first few instructions, which set up its stack frame, so that its arguments can be read. `b main+0` stops at the very first one.
 
+Where there is no line information, `s` and `n` step one instruction.
+
 ## Variables
 
 `p` takes C expressions: names, numbers, `.` `->` `[ ]`, `*` `&`, arithmetic, comparisons, `&&` `||`, strings and `$` registers.
@@ -80,7 +84,15 @@ Commands at the `(hs)` prompt:
 
 It looks in the current function first, then at globals. `set` changes a variable, a member or one element of an array; `$rax` always means the register.
 
-Where there is no line information, `s` and `n` step one instruction.
+## Conditions and log points
+
+    (hs) b parse if count > 100
+    (hs) log add_all i, sum if i > 2
+    (hs) c
+    log 2: i = 3, sum = 12
+    log 2: i = 4, sum = 20
+
+A condition is any expression `p` takes. A log point prints its values each time the program passes, and lets it run on; text in quotes is printed as it is, and without values it says where it is.
 
 ## The window
 

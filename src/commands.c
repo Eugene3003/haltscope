@@ -13,6 +13,8 @@
 
 static const char HELP[] =
     "  b <where>      set a breakpoint: name, name+offset, file.c:line or 0x address\n"
+    "                 \"b <where> if i > 3\" stops only when that is true\n"
+    "  log <where> .. print values and run on, for example log square x\n"
     "  bl             list breakpoints\n"
     "  d <number>     delete a breakpoint\n"
     "  c              continue\n"
@@ -223,9 +225,10 @@ static void list_breakpoints(Debugger *dbg)
         const Breakpoint *bp = &dbg->breakpoints[i];
         if (bp->state != BP_SET)
             continue;
-        char where[512];
+        char where[512], rule[600];
         symbols_describe(dbg->process, bp->address, where, sizeof where);
-        say("  %d  %s\n", i + 1, where);
+        rule_describe(bp->rule, rule, sizeof rule);
+        say("  %d  %s%s%s\n", i + 1, where, *rule ? ", " : "", rule);
         shown++;
     }
     if (!shown)
@@ -592,26 +595,48 @@ static DWORD64 skip_prologue(Debugger *dbg, const char *where, DWORD64 address)
     return body;
 }
 
-static void set_breakpoint(Debugger *dbg, const char *where)
+/*
+ * "b <where> [if <condition>]" and "log <where> [values] [if <condition>]".
+ * Changes the text given.
+ */
+static void set_breakpoint(Debugger *dbg, char *where, int is_log)
 {
+    char error[512], text[600];
     DWORD64 address;
-    if (!where) {
-        say("usage: b <name or address>\n");
-    } else if (!parse_address(dbg, where, &address)) {
-        say("unknown name or address: %s\n", where);
-    } else {
-        address = skip_prologue(dbg, where, address);
-        int number = breakpoint_add(dbg, address);
-        if (number > 0) {
-            char text[512];
-            SourceLine source;
-            symbols_describe(dbg->process, address, text, sizeof text);
-            say("breakpoint %d at %s", number, text);
-            if (lines_at(dbg->process, address, &source))
-                say(" at %s:%d", source_name(source.file), source.line);
-            say("\n");
-        }
+    SourceLine source;
+    HitRule *rule;
+
+    char *rest = where + strcspn(where, " \t");
+    if (*rest)
+        *rest++ = '\0';
+    if (!*where) {
+        say(is_log ? "usage: log <where> [value, ...] [if <condition>]\n"
+                   : "usage: b <name or address> [if <condition>]\n");
+        return;
     }
+    if (!rule_parse(rest, is_log, &rule, error, sizeof error)) {
+        say("%s\n", error);
+        return;
+    }
+    if (!parse_address(dbg, where, &address)) {
+        say("unknown name or address: %s\n", where);
+        rule_free(rule);
+        return;
+    }
+    address = skip_prologue(dbg, where, address);
+    int number = breakpoint_add(dbg, address);
+    if (number < 0) {
+        rule_free(rule);
+        return;
+    }
+    dbg->breakpoints[number - 1].rule = rule;
+
+    symbols_describe(dbg->process, address, text, sizeof text);
+    say("%s %d at %s", is_log ? "log point" : "breakpoint", number, text);
+    if (lines_at(dbg->process, address, &source))
+        say(" at %s:%d", source_name(source.file), source.line);
+    rule_describe(rule, text, sizeof text);
+    say("%s%s\n", *text ? ", " : "", text);
 }
 
 static void show_memory(Debugger *dbg, const char *where, const char *length)
@@ -696,7 +721,9 @@ Action commands_prompt(Debugger *dbg)
         } else if (strcmp(command, "detach") == 0) {
             return ACTION_DETACH;
         } else if (is(command, "b", "break")) {
-            set_breakpoint(dbg, first);
+            set_breakpoint(dbg, rest, 0);
+        } else if (strcmp(command, "log") == 0) {
+            set_breakpoint(dbg, rest, 1);
         } else if (is(command, "bl", "breakpoints")) {
             list_breakpoints(dbg);
         } else if (is(command, "d", "delete")) {
