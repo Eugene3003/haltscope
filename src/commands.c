@@ -936,8 +936,10 @@ Action commands_prompt(Debugger *dbg)
         } else if (strcmp(command, "detach") == 0) {
             return ACTION_DETACH;
         } else if (strcmp(command, "restart") == 0) {
-            if (!dbg->attached)
+            if (!dbg->attached) {
+                ui_resumed();
                 return ACTION_RESTART;
+            }
             say("haltscope did not start this program, so it cannot start it again\n");
         } else if (is(command, "b", "break")) {
             set_breakpoint(dbg, rest, 0);

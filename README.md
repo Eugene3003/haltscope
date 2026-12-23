@@ -16,7 +16,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
-- **A window, if you like:** source, assembly, registers, call stack, threads, breakpoints and memory side by side
+- **A window, if you like:** source, assembly, registers, call stack, variables, threads, breakpoints and memory side by side
 - Shows the program's `OutputDebugString` messages
 
 ## Build
@@ -125,8 +125,9 @@ Functions are shown as they are written in the source, `geo::Square::area() cons
 | F8, F7 | step one instruction, over or into calls |
 | F9 | set or remove a breakpoint on the selected line or instruction |
 | Shift+F5 | stop (an attached program is let go instead) |
+| Ctrl+Shift+F5 | start the program again, keeping breakpoints |
 
-Double-click a source line or an instruction to set or remove a breakpoint, a register to change it, a thread to look at it, and a stack frame or breakpoint to see its source. The box at the bottom takes every command of the `(hs)` prompt, and what the program prints goes to the console haltscope was started from.
+Double-click a source line or an instruction to set or remove a breakpoint, a register or a variable to change it, a thread to look at it, a breakpoint to see its source, and a stack frame to see its source and variables. Variables that changed since the program last ran are shown in red, and the Breakpoints tab lists watchpoints and log points too. The box at the bottom takes every command of the `(hs)` prompt, and what the program prints goes to the console haltscope was started from.
 
 ## Example
 
@@ -148,7 +149,6 @@ A program that writes through a NULL pointer:
 
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - Variables need gcc's debug information (`-g`); in optimized code many cannot be read, and PDB files are not used for them
-- C++ names from g++ are shown mangled
 - Does not follow child processes
 - The window debugs one program each time it is opened
 

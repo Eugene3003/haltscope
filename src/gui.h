@@ -21,7 +21,7 @@ typedef struct {
 
 /* ---- what the window shows while the program is stopped ---------------- */
 
-#define ROW_CELLS 4
+#define ROW_CELLS 5
 #define CELL_SIZE 160
 #define PATH_SIZE 520
 
@@ -32,7 +32,7 @@ typedef struct {
     char path[PATH_SIZE];       /* the source file of this row, or empty */
     int line;                   /* and the line in it */
     unsigned long long address;
-    int number;                 /* of a thread or a breakpoint */
+    int number;                 /* of a thread or breakpoint; 1: a variable "set" can change */
     int flags;
 } Row;
 
@@ -46,7 +46,8 @@ typedef struct {
     Table registers;            /* name, value */
     Table stack;                /* #, function, source, address */
     Table threads;              /* number, id, function, source */
-    Table breakpoints;          /* number, function, source, address */
+    Table breakpoints;          /* number, where, condition, source, address */
+    Table variables;            /* name, value, type */
     Table memory;               /* address, bytes, text */
     char source_path[PATH_SIZE];/* the file to show; empty if none is known */
     int source_line;            /* where the program is in it; 0: not in it */

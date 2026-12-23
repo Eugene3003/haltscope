@@ -434,6 +434,14 @@ void watch_describe(const Breakpoint *bp, char *text, size_t size)
              watch->size == 1 ? "" : "s", (unsigned long long)bp->address, watch->old_text);
 }
 
+/* The same in two parts, for the window's list. */
+void watch_columns(const Breakpoint *bp, char *what, size_t what_size,
+                   char *value, size_t value_size)
+{
+    snprintf(what, what_size, "watch %s", bp->watch->name);
+    snprintf(value, value_size, "= %s", bp->watch->old_text);
+}
+
 /* Keeps only how to set the watchpoint again, if it can be done at all. */
 void watch_suspend(Breakpoint *bp)
 {

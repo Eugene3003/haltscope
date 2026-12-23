@@ -20,9 +20,10 @@ namespace {
 
 enum {
     ID_CONTINUE = 100, ID_PAUSE, ID_NEXT, ID_STEP, ID_FINISH,
-    ID_NEXT_INSTRUCTION, ID_STEP_INSTRUCTION, ID_STOP, ID_TOGGLE,
+    ID_NEXT_INSTRUCTION, ID_STEP_INSTRUCTION, ID_STOP, ID_TOGGLE, ID_RESTART,
     ID_SOURCE = 200, ID_CODE, ID_REGISTERS, ID_TABS, ID_STACK, ID_THREADS,
-    ID_BREAKPOINTS, ID_MEMORY, ID_MEMORY_WHERE, ID_LOG, ID_COMMAND, ID_STATUS
+    ID_BREAKPOINTS, ID_MEMORY, ID_MEMORY_WHERE, ID_LOG, ID_COMMAND, ID_STATUS,
+    ID_VARIABLES
 };
 
 const UINT MESSAGE_OUTPUT = WM_APP + 1, MESSAGE_VIEW = WM_APP + 2,
@@ -34,21 +35,24 @@ const size_t LOG_LIMIT = 200000;
 
 struct Button { int id; const char *text; const char *command; int width; };
 const Button BUTTONS[] = {
-    { ID_CONTINUE,         "Continue  F5",        "c",      100 },
-    { ID_PAUSE,            "Pause  F6",           nullptr,   85 },
-    { ID_NEXT,             "Step over  F10",      "n",      110 },
-    { ID_STEP,             "Step into  F11",      "s",      110 },
-    { ID_FINISH,           "Step out  Shift+F11", "finish", 140 },
-    { ID_NEXT_INSTRUCTION, "Over instr.  F8",     "ni",     110 },
-    { ID_STEP_INSTRUCTION, "Into instr.  F7",     "si",     110 },
-    { ID_STOP,             "Stop  Shift+F5",      "q",      110 },
+    { ID_CONTINUE,         "Continue  F5",          "c",        90 },
+    { ID_PAUSE,            "Pause  F6",             nullptr,    80 },
+    { ID_NEXT,             "Step over  F10",        "n",       100 },
+    { ID_STEP,             "Step into  F11",        "s",       100 },
+    { ID_FINISH,           "Step out  Shift+F11",   "finish",  130 },
+    { ID_NEXT_INSTRUCTION, "Over instr.  F8",       "ni",      100 },
+    { ID_STEP_INSTRUCTION, "Into instr.  F7",       "si",      100 },
+    { ID_RESTART,          "Restart  Ctrl+Shift+F5", "restart", 135 },
+    { ID_STOP,             "Stop  Shift+F5",        "q",        95 },
 };
 const int BUTTON_COUNT = sizeof BUTTONS / sizeof BUTTONS[0];
-const char *const TAB_NAMES[] = { "Call stack", "Threads", "Breakpoints", "Memory" };
+const char *const TAB_NAMES[] = { "Call stack", "Variables", "Threads", "Breakpoints",
+                                  "Memory" };
 const int TAB_COUNT = sizeof TAB_NAMES / sizeof TAB_NAMES[0];
 
 HWND main_window, buttons[BUTTON_COUNT], source_list, code_list, register_list;
-HWND tabs, stack_list, thread_list, breakpoint_list, memory_where, memory_list;
+HWND tabs, stack_list, variable_list, thread_list, breakpoint_list, memory_where;
+HWND memory_list;
 HWND log_box, command_box, status_bar;
 HFONT mono_font, ui_font;
 int dpi = 96;
@@ -62,7 +66,9 @@ int source_width;                       /* of the longest line, in pixels */
 bool stopped;                           /* the debugger waits for a command */
 bool ran_since_view;                    /* the program has run since the last */
 bool running_shown;                     /* it has run long enough to say so */
-bool ended, closing, quit_when_stopped;
+bool ended, closing;
+bool attached;                          /* to a program we did not start */
+const char *when_stopped;               /* a command to give once it has stopped */
 ULONGLONG close_started;
 
 std::vector<std::string> history;
@@ -335,6 +341,8 @@ void update_buttons()
         bool enabled = !ended && !closing;
         if (BUTTONS[i].id == ID_PAUSE)
             enabled = enabled && running_shown;
+        else if (BUTTONS[i].id == ID_RESTART)
+            enabled = enabled && !attached;
         else if (BUTTONS[i].id != ID_STOP)
             enabled = enabled && !running_shown;
         EnableWindow(buttons[i], enabled);
@@ -355,8 +363,9 @@ void show_view(View *next)
     ran_since_view = false;
     fill_registers(view->registers);
     fill_list(stack_list, view->stack, 4);
+    fill_list(variable_list, view->variables, 3);
     fill_list(thread_list, view->threads, 4);
-    fill_list(breakpoint_list, view->breakpoints, 4);
+    fill_list(breakpoint_list, view->breakpoints, 5);
     fill_list(memory_list, view->memory, 3);
     fill_list(code_list, view->code, 3);
     if (moved) {
@@ -374,14 +383,15 @@ void show_view(View *next)
 /* The session is over: what the panels showed is gone. */
 void clear_panels()
 {
-    HWND lists[] = { register_list, stack_list, thread_list, breakpoint_list,
-                     memory_list, code_list };
+    HWND lists[] = { register_list, stack_list, variable_list, thread_list,
+                     breakpoint_list, memory_list, code_list };
     for (HWND list : lists)
         ListView_DeleteAllItems(list);
     if (view) {
         view->source_line = 0;
         view->code.count = view->breakpoints.count = view->stack.count = 0;
         view->registers.count = view->threads.count = view->memory.count = 0;
+        view->variables.count = 0;
     }
     InvalidateRect(source_list, nullptr, TRUE);
 }
@@ -468,14 +478,15 @@ void toggle_here()
         toggle_source_line(view->source_line);
 }
 
-void stop_program()
+/* For "q" and "restart", which also work while the program runs. */
+void stop_and_send(const char *command)
 {
     if (ended)
         return;
     if (stopped) {
-        send_command("q");
+        send_command(command);
     } else {                                    /* pause it first */
-        quit_when_stopped = true;
+        when_stopped = command;
         gui_pause();
         SetTimer(main_window, TIMER_RETRY, RETRY_MS, nullptr);
     }
@@ -487,7 +498,10 @@ void on_action(int id)
         if (!ended && !stopped)
             gui_pause();
     } else if (id == ID_STOP) {
-        stop_program();
+        stop_and_send("q");
+    } else if (id == ID_RESTART) {
+        if (!attached)
+            stop_and_send("restart");
     } else if (id == ID_TOGGLE) {
         toggle_here();
     } else {
@@ -553,7 +567,8 @@ LRESULT CALLBACK box_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lpa
 
 void show_tab(int index)
 {
-    HWND pages[] = { stack_list, thread_list, breakpoint_list, memory_list };
+    HWND pages[] = { stack_list, variable_list, thread_list, breakpoint_list,
+                     memory_list };
     for (int i = 0; i < TAB_COUNT; i++)
         ShowWindow(pages[i], i == index ? SW_SHOW : SW_HIDE);
     ShowWindow(memory_where, index == TAB_COUNT - 1 ? SW_SHOW : SW_HIDE);
@@ -591,16 +606,21 @@ void create_controls()
     add_column(stack_list, 1, "function", 180);
     add_column(stack_list, 2, "source", 110);
     add_column(stack_list, 3, "address", 130);
+    variable_list = make_list(ID_VARIABLES);
+    add_column(variable_list, 0, "name", 120);
+    add_column(variable_list, 1, "value", 230);
+    add_column(variable_list, 2, "type", 110);
     thread_list = make_list(ID_THREADS);
     add_column(thread_list, 0, "thread", 60);
     add_column(thread_list, 1, "id", 60);
     add_column(thread_list, 2, "function", 190);
     add_column(thread_list, 3, "source", 130);
     breakpoint_list = make_list(ID_BREAKPOINTS);
-    add_column(breakpoint_list, 0, "#", 40);
-    add_column(breakpoint_list, 1, "function", 180);
-    add_column(breakpoint_list, 2, "source", 110);
-    add_column(breakpoint_list, 3, "address", 130);
+    add_column(breakpoint_list, 0, "#", 30);
+    add_column(breakpoint_list, 1, "where", 140);
+    add_column(breakpoint_list, 2, "detail", 90);
+    add_column(breakpoint_list, 3, "source", 100);
+    add_column(breakpoint_list, 4, "address", 130);
     memory_where = make_child("EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, ID_MEMORY_WHERE,
                               mono_font, WS_EX_CLIENTEDGE);
     SendMessageW(memory_where, EM_SETCUEBANNER, TRUE,
@@ -665,7 +685,7 @@ void layout()
                  SWP_NOACTIVATE);
     RECT page = { left, tab_top, left + right_width, top + middle };
     TabCtrl_AdjustRect(tabs, FALSE, &page);
-    HWND pages[] = { stack_list, thread_list, breakpoint_list };
+    HWND pages[] = { stack_list, variable_list, thread_list, breakpoint_list };
     for (HWND list : pages)
         place(list, page.left, page.top, page.right - page.left, page.bottom - page.top);
     place(memory_where, page.left, page.top, page.right - page.left, line);
@@ -703,6 +723,7 @@ LRESULT custom_draw(NMLVCUSTOMDRAW *draw)
     case ID_SOURCE:      flags = source_flags(index); break;
     case ID_CODE:        table = view ? &view->code : nullptr; break;
     case ID_THREADS:     table = view ? &view->threads : nullptr; break;
+    case ID_VARIABLES:   table = view ? &view->variables : nullptr; break;
     }
     if (table && index >= 0 && index < table->count)
         flags = table->rows[index].flags;
@@ -711,6 +732,8 @@ LRESULT custom_draw(NMLVCUSTOMDRAW *draw)
         draw->clrTextBk = flags & ROW_BREAKPOINT ? RGB(255, 190, 110) : RGB(255, 238, 140);
     else if (flags & ROW_BREAKPOINT)
         draw->clrTextBk = RGB(255, 196, 196);
+    if (draw->nmcd.hdr.idFrom == ID_VARIABLES)
+        draw->clrText = flags & ROW_CHANGED ? RGB(200, 0, 0) : GetSysColor(COLOR_WINDOWTEXT);
     return CDRF_NEWFONT;
 }
 
@@ -731,8 +754,14 @@ void on_double_click(UINT_PTR id, int index, int column)
             set_command_text(std::string("set ") + view->registers.rows[index].cells[0] + " ");
         break;
     case ID_STACK:
-        if (index < view->stack.count)
+        if (index < view->stack.count) {
             show_source_at(view->stack.rows[index]);
+            send_command("\1f " + std::to_string(index));
+        }
+        break;
+    case ID_VARIABLES:
+        if (index < view->variables.count && view->variables.rows[index].number)
+            set_command_text(std::string("set ") + view->variables.rows[index].cells[0] + " ");
         break;
     case ID_THREADS:
         if (index < view->threads.count)
@@ -750,7 +779,7 @@ LRESULT on_notify(NMHDR *header)
     bool is_list = header->idFrom == ID_SOURCE || header->idFrom == ID_CODE ||
                    header->idFrom == ID_REGISTERS || header->idFrom == ID_STACK ||
                    header->idFrom == ID_THREADS || header->idFrom == ID_BREAKPOINTS ||
-                   header->idFrom == ID_MEMORY;
+                   header->idFrom == ID_MEMORY || header->idFrom == ID_VARIABLES;
 
     if (header->code == NM_CUSTOMDRAW && is_list) {
         return custom_draw((NMLVCUSTOMDRAW *)header);
@@ -802,7 +831,7 @@ void on_timer(UINT_PTR timer)
         /* a pause asked for too early is lost: ask again until it lands */
         if (closing && (ended || GetTickCount64() - close_started > CLOSE_MS))
             DestroyWindow(main_window);
-        else if (!ended && (closing || quit_when_stopped) && !stopped)
+        else if (!ended && (closing || when_stopped) && !stopped)
             gui_pause();
         else if (!closing)
             KillTimer(main_window, TIMER_RETRY);
@@ -830,7 +859,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         ((MINMAXINFO *)lparam)->ptMinTrackSize = { scaled(980), scaled(600) };
         return 0;
     case WM_COMMAND:
-        if (LOWORD(wparam) >= ID_CONTINUE && LOWORD(wparam) <= ID_TOGGLE) {
+        if (LOWORD(wparam) >= ID_CONTINUE && LOWORD(wparam) <= ID_RESTART) {
             on_action(LOWORD(wparam));
             if (lparam)                         /* a click: keys must still work */
                 SetFocus(source_list);
@@ -862,9 +891,9 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         KillTimer(main_window, TIMER_SLOW);
         show_view((View *)lparam);
         update_buttons();
-        if (quit_when_stopped) {
-            quit_when_stopped = false;
-            send_command("q");
+        if (const char *command = when_stopped) {
+            when_stopped = nullptr;
+            send_command(command);
         }
         return 0;
     case MESSAGE_RUNNING:
@@ -976,6 +1005,7 @@ void window_running(void)
 int window_main(const Request *asked)
 {
     static Request request = *asked;
+    attached = asked->process_id != 0;
     static char picked[MAX_PATH], quoted[MAX_PATH + 3];
     char title[MAX_PATH + 40];
 
@@ -1042,6 +1072,7 @@ int window_main(const Request *asked)
         { FVIRTKEY, VK_F10, ID_NEXT },
         { FVIRTKEY, VK_F11, ID_STEP },
         { FVIRTKEY | FSHIFT, VK_F11, ID_FINISH },
+        { FVIRTKEY | FCONTROL | FSHIFT, VK_F5, ID_RESTART },
     };
     HACCEL accelerators = CreateAcceleratorTableA(keys, sizeof keys / sizeof keys[0]);
 

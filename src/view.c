@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "gui.h"
-#include "haltscope.h"
+#include "vars.h"           /* includes haltscope.h */
 
 #define CODE_BEFORE 12          /* instructions listed before the current one */
 #define CODE_AFTER 40
@@ -21,6 +21,17 @@
 static char memory_where[256];  /* what the memory panel shows */
 static Registers shown, resumed_with;   /* to mark what a run has changed */
 static DWORD shown_thread, resumed_thread;
+
+/* The variables shown, and those there were when the program last went on. */
+typedef struct {
+    char name[CELL_SIZE], value[CELL_SIZE];
+} Seen;
+
+static Seen seen[MAX_VARIABLES], before[MAX_VARIABLES];
+static int seen_count, before_count;
+static DWORD64 seen_function, before_function;
+static int chosen_frame = -1;           /* whose variables; -1: the nearest there are */
+static DWORD chosen_thread;
 
 /* ---- tables ----------------------------------------------------------- */
 
@@ -195,17 +206,120 @@ static void add_breakpoints(Debugger *dbg, View *view)
 {
     for (int i = 0; i < MAX_BREAKPOINTS; i++) {
         const Breakpoint *bp = &dbg->breakpoints[i];
-        if (bp->state != BP_SET)
+        int waiting = bp->state == BP_PENDING || bp->state == BP_PENDING_WATCH;
+        char rule[CELL_SIZE];
+
+        if (bp->state != BP_SET && bp->state != BP_WATCH && !waiting)
             continue;
         Row *row = add_row(&view->breakpoints);
         if (!row)
             return;
         row->number = i + 1;
-        row->address = bp->address;
         set_cell(row, 0, "%d", i + 1);
-        add_name(dbg, row, 1, bp->address);
-        add_source(dbg, row, 2, bp->address);
-        set_cell(row, 3, "%0*llx", dbg->bits / 4, (unsigned long long)bp->address);
+        rule_describe(bp->rule, rule, sizeof rule);
+        if (waiting) {
+            set_cell(row, 1, "%s%.150s", bp->state == BP_PENDING_WATCH ? "watch " : "",
+                     bp->where);
+            set_cell(row, 2, "waiting%s%.140s", *rule ? ", " : "", rule);
+            continue;
+        }
+        if (bp->state == BP_WATCH) {
+            watch_columns(bp, row->cells[1], CELL_SIZE, row->cells[2], CELL_SIZE);
+        } else {
+            /* F9 and a double click find a breakpoint by this: code only */
+            row->address = bp->address;
+            add_name(dbg, row, 1, bp->address);
+            set_cell(row, 2, "%s", rule);
+            add_source(dbg, row, 3, bp->address);
+        }
+        set_cell(row, 4, "%0*llx", dbg->bits / 4, (unsigned long long)bp->address);
+    }
+}
+
+static void add_note(View *view, const char *first, const char *second)
+{
+    Row *row = add_row(&view->variables);
+    if (row) {
+        set_cell(row, 0, "%s", first);
+        set_cell(row, 1, "%.150s", second);
+    }
+}
+
+static void add_variable(Context *context, View *view, const Variable *variable,
+                         int hidden, int compare, int settable)
+{
+    Row *row = add_row(&view->variables);
+    const char *why = "";
+    Value value;
+
+    if (!row)
+        return;
+    row->number = settable && !hidden;
+    set_cell(row, 0, "%s%s", variable->die.name, hidden ? " (hidden)" : "");
+    if (variable_value(context, context->module, &variable->die, &value, &why)) {
+        value_format(context, &value, row->cells[1], CELL_SIZE);
+        type_format(&value.type, row->cells[2], CELL_SIZE);
+    } else {
+        set_cell(row, 1, "%s", why);
+    }
+    for (int i = 0; compare && i < before_count; i++)
+        if (strcmp(before[i].name, row->cells[0]) == 0) {
+            if (strcmp(before[i].value, row->cells[1]) != 0)
+                row->flags = ROW_CHANGED;
+            break;
+        }
+    if (seen_count < MAX_VARIABLES) {
+        memcpy(seen[seen_count].name, row->cells[0], CELL_SIZE);
+        memcpy(seen[seen_count++].value, row->cells[1], CELL_SIZE);
+    }
+}
+
+/* The arguments and locals of one call: what "locals" prints. */
+static void add_variables(Debugger *dbg, View *view)
+{
+    static Variable list[MAX_VARIABLES];
+    Context context, nearest;
+
+    if (chosen_thread != dbg->current_thread) {
+        chosen_thread = dbg->current_thread;
+        chosen_frame = -1;
+    }
+    seen_count = 0;
+    seen_function = 0;
+    if (!context_open(dbg, dbg->current_thread, chosen_frame, &context))
+        return;
+    if (!context.module) {
+        add_note(view, "", "nothing is known about variables there (build with gcc -g -O0)");
+        return;
+    }
+    if (context.level > 0) {
+        Die function = context.function;
+        char frame[32], name[CELL_SIZE];
+        die_complete(context.module, &function);
+        snprintf(frame, sizeof frame, "(frame #%d)", context.level);
+        snprintf(name, sizeof name, "in %.150s", function.name ? function.name : "a caller");
+        add_note(view, frame, name);
+    }
+
+    /* "set" looks in the nearest call: do not offer it for another one */
+    int settable = context_open(dbg, dbg->current_thread, -1, &nearest) &&
+                   nearest.level == context.level;
+    seen_function = symbols_function_start(context.address);
+    int compare = resumed_thread == dbg->current_thread && seen_function == before_function;
+    int count = variables_list(&context, list, MAX_VARIABLES);
+    if (!count)
+        add_note(view, "", "no arguments or local variables");
+
+    for (int arguments = 1; arguments >= 0; arguments--) {
+        for (int i = 0; i < count; i++) {
+            if (list[i].is_argument != arguments)
+                continue;
+            int hidden = 0;
+            for (int j = 0; j < count && !hidden; j++)
+                hidden = list[j].depth > list[i].depth &&
+                         strcmp(list[j].die.name, list[i].die.name) == 0;
+            add_variable(&context, view, &list[i], hidden, compare, settable);
+        }
     }
 }
 
@@ -287,6 +401,7 @@ static View *take_view(Debugger *dbg)
     add_stack(dbg, view);
     add_threads(dbg, view);
     add_breakpoints(dbg, view);
+    add_variables(dbg, view);
     add_memory(dbg, view);
     choose_source(dbg, view);
     snprintf(view->status, sizeof view->status, "%s in thread %d at %.400s",
@@ -303,6 +418,7 @@ void view_free(View *view)
     free(view->stack.rows);
     free(view->threads.rows);
     free(view->breakpoints.rows);
+    free(view->variables.rows);
     free(view->memory.rows);
     free(view);
 }
@@ -333,7 +449,8 @@ static int line_breakpoint(Debugger *dbg, const char *text, char *command, size_
 
 /*
  * What the prompt reads from. Lines starting with \1 are the window's own:
- * "m <where>" moves the memory panel, "l <line> <file>" sets a breakpoint.
+ * "m <where>" moves the memory panel, "f <n>" shows the variables of another
+ * call, "l <line> <file>" sets a breakpoint.
  */
 static int window_read(Debugger *dbg, char *line, size_t size)
 {
@@ -349,6 +466,8 @@ static int window_read(Debugger *dbg, char *line, size_t size)
         }
         if (line[1] == 'm')
             snprintf(memory_where, sizeof memory_where, "%s", line + 3);
+        else if (line[1] == 'f')
+            chosen_frame = atoi(line + 3);
         else if (line[1] == 'l' && line_breakpoint(dbg, line + 3, line, size))
             return 1;
     }
@@ -358,6 +477,10 @@ static void window_resumed(void)
 {
     resumed_with = shown;
     resumed_thread = shown_thread;
+    memcpy(before, seen, (size_t)seen_count * sizeof *seen);
+    before_count = seen_count;
+    before_function = seen_function;
+    chosen_frame = -1;
     window_running();
 }
 

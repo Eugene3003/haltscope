@@ -276,6 +276,8 @@ void watch_new_thread(Debugger *dbg, DWORD thread_id);
 void watch_reapply(Debugger *dbg);
 int watch_fired(Debugger *dbg, DWORD thread_id);
 void watch_describe(const Breakpoint *bp, char *text, size_t size);
+void watch_columns(const Breakpoint *bp, char *what, size_t what_size,
+                   char *value, size_t value_size);
 void watch_remove(Debugger *dbg, Breakpoint *bp);
 void watch_check_scopes(Debugger *dbg);
 void watch_refresh(Debugger *dbg);
