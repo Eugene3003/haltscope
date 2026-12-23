@@ -35,6 +35,7 @@ static const char HELP[] =
     "  locals [frame] show the arguments and local variables\n"
     "  set <x> <v>    change a variable or a register, for example set count 10\n"
     "  restart        end the program and start it again, keeping breakpoints\n"
+    "  lm [dll] [..]  list the loaded DLLs, or one's imports and exports\n"
     "  detach         let the program run on without haltscope\n"
     "  q              end the program and quit (an attached one is let go)\n"
     "  h              show this help\n"
@@ -983,6 +984,11 @@ Action commands_prompt(Debugger *dbg)
             show_locals(dbg, first);
         } else if (strcmp(command, "set") == 0) {
             set_value(dbg, rest);
+        } else if (strcmp(command, "lm") == 0) {
+            if (first)
+                modules_show(dbg, first, second);
+            else
+                modules_list(dbg);
         } else if (is(command, "h", "help")) {
             say("%s", HELP);
         } else {

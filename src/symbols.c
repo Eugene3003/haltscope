@@ -227,6 +227,7 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
     if (!(readable && program_bits == 32 && pe.bits == 64)) {
         DWORD mapped = module_size(process, base);
         SymLoadModuleEx(process, file, name, NULL, base, mapped, NULL, 0);
+        modules_add(name, base, mapped);
         if (is_program)
             source_set_program(name);
         if (readable) {
@@ -255,6 +256,7 @@ void symbols_remove_module(HANDLE process, DWORD64 base)
             free(symbols[i].name);
     }
     symbol_count = kept;
+    modules_remove(base);
     lines_remove(base);
     debuginfo_remove(base);
     SymUnloadModule64(process, base);
@@ -268,6 +270,7 @@ void symbols_close(HANDLE process)
     free(symbols);
     symbols = NULL;
     symbol_count = symbol_capacity = 0;
+    modules_clear();
     lines_clear();
     debuginfo_clear();
 }

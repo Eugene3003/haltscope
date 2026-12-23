@@ -264,6 +264,13 @@ int symbols_module_of(HANDLE process, DWORD64 address, char *name, size_t size,
                       DWORD64 *base);
 void symbols_close(HANDLE process);
 
+/* modules.c: the program and DLLs that are loaded */
+void modules_add(const char *path, DWORD64 base, DWORD size);
+void modules_remove(DWORD64 base);
+void modules_clear(void);
+void modules_list(const Debugger *dbg);
+void modules_show(const Debugger *dbg, const char *wanted, const char *filter);
+
 /* rules.c: breakpoints that stop only when something is true, or only print */
 int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t size);
 void rule_free(HitRule *rule);

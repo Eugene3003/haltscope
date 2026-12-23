@@ -13,6 +13,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
 - **Variables:** arguments and local variables by name, and expressions such as `list->next->value`, in programs built with `gcc -g -O0`
 - **Changing things:** set variables and registers, or write into memory
+- **DLLs:** what is loaded, and what each module imports and exports
 - **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
@@ -59,6 +60,7 @@ Commands at the `(hs)` prompt:
 | `l [where]` | list source lines around here or around `<where>` |
 | `bt` | show the call stack |
 | `t [number]` | list the threads, or look at another one |
+| `lm [dll] [name]` | list the loaded DLLs, or show the imports and exports of one |
 | `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
 | `set <name> <value>` | change a variable or a register, for example `set count 10` |
 | `restart` | start the program again, keeping breakpoints |
@@ -113,6 +115,14 @@ Functions are shown as they are written in the source, `geo::Square::area() cons
     watchpoint 1: total changed from 0 to 5
 
 `watch` takes a variable (`total`, `p->next`, `grid[1][2]`), or an address and a size (`watch 0x7ff7297f7020 8`). The CPU does the watching, so the program keeps its speed, and there are limits: four at a time, each 1, 2, 4 or 8 bytes (not 8 in a 32-bit program). A watchpoint on a local variable ends when its function returns. Changes that Windows makes for the program, such as `ReadFile` filling a buffer, are not noticed.
+
+## DLLs
+
+    (hs) lm
+    (hs) lm program
+    (hs) lm kernel32 sleep
+
+`lm` lists the program and its DLLs with where they are loaded. With a name, it shows that module's imports (each function, the address the loader put there and what is at it) and exports (with their numbers, and where forwarded ones lead). A second word shows only names that contain it. All of it is read from the program's memory, so it shows what the program really has at that moment.
 
 ## The window
 
