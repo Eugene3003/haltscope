@@ -10,6 +10,7 @@
 typedef struct {
     DWORD id;
     HANDLE handle;
+    int number;                 /* short name for the user; 1 is the first */
     int suspended;              /* we paused it while another thread steps */
 } Thread;
 
@@ -59,6 +60,7 @@ typedef struct {
     Thread *threads;
     size_t thread_count;
     size_t thread_capacity;
+    int threads_seen;
     DWORD current_thread;       /* the thread the prompt talks about */
 
     /* the last one is the stepper's own, temporary breakpoint */
@@ -70,6 +72,11 @@ typedef struct {
     int report_step;            /* the plan waits for this step */
     Breakpoint *lifted;         /* breakpoint taken out during this step */
     Plan plan;
+
+    /* a command waiting for another thread to step off its breakpoint */
+    int has_pending;
+    Action pending_action;
+    DWORD pending_thread;
 
     int started;                /* Windows' own first breakpoint has passed */
     int stop_at_start;
@@ -89,7 +96,7 @@ typedef struct {
 /* debugger.c */
 int debugger_run(const char *program, char *command_line, int stop_at_start);
 
-/* target.c: threads, registers, call stack */
+/* target.c: threads, registers, memory, call stack */
 Thread *find_thread(Debugger *dbg, DWORD id);
 void add_thread(Debugger *dbg, DWORD id, HANDLE handle);
 void remove_thread(Debugger *dbg, DWORD id);
@@ -99,6 +106,7 @@ int registers_read(Debugger *dbg, DWORD thread_id, Registers *registers);
 int registers_write(Debugger *dbg, DWORD thread_id, const Registers *registers);
 void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address);
 int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max);
+int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, size_t size);
 
 /* step.c: running on from a stop */
 void step_prepare(Debugger *dbg, DWORD thread_id, int report);
@@ -119,6 +127,8 @@ void breakpoint_plant(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_lift(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
                      unsigned char *bytes, size_t size);
+void breakpoint_rewrite(Debugger *dbg, DWORD64 address,
+                        const unsigned char *bytes, size_t size);
 
 /* disasm.c */
 typedef struct {
@@ -183,6 +193,7 @@ void symbols_close(HANDLE process);
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);
+void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp);
 void print_location(Debugger *dbg, DWORD64 address);
 void print_registers(Debugger *dbg);
 void print_stack(Debugger *dbg);

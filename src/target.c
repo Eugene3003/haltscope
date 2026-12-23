@@ -1,5 +1,7 @@
-/* The debugged program: its threads, their registers and call stacks. */
+/* The debugged program: its threads, registers, memory and call stacks. */
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "haltscope.h"
 #include <dbghelp.h>        /* needs windows.h first, from haltscope.h */
@@ -24,14 +26,22 @@ void add_thread(Debugger *dbg, DWORD id, HANDLE handle)
         dbg->threads = threads;
         dbg->thread_capacity = capacity;
     }
-    dbg->threads[dbg->thread_count++] = (Thread){ .id = id, .handle = handle };
+    Thread *thread = &dbg->threads[dbg->thread_count++];
+    *thread = (Thread){ .id = id, .handle = handle, .number = ++dbg->threads_seen };
+
+    /* born while a breakpoint is out for a step: hold it like the others */
+    if (dbg->lifted && SuspendThread(handle) != (DWORD)-1)
+        thread->suspended = 1;
 }
 
 void remove_thread(Debugger *dbg, DWORD id)
 {
     Thread *thread = find_thread(dbg, id);
-    if (thread)
-        *thread = dbg->threads[--dbg->thread_count];
+    if (thread) {
+        size_t after = dbg->thread_count - (size_t)(thread - dbg->threads) - 1;
+        memmove(thread, thread + 1, after * sizeof *thread);   /* keep the order */
+        dbg->thread_count--;
+    }
 }
 
 void suspend_other_threads(Debugger *dbg, DWORD keep)
@@ -107,6 +117,28 @@ void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address)
         registers.ip = address;
         registers_write(dbg, thread_id, &registers);
     }
+}
+
+/* ---- memory ----------------------------------------------------------- */
+
+/* Writes the user asked for, even into pages the program cannot write. */
+int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, size_t size)
+{
+    void *target = (void *)(uintptr_t)address;
+
+    if (!WriteProcessMemory(dbg->process, target, bytes, size, NULL)) {
+        DWORD protection;
+        if (!VirtualProtectEx(dbg->process, target, size, PAGE_EXECUTE_READWRITE,
+                              &protection))
+            return 0;
+        BOOL written = WriteProcessMemory(dbg->process, target, bytes, size, NULL);
+        VirtualProtectEx(dbg->process, target, size, protection, &protection);
+        if (!written)
+            return 0;
+    }
+    FlushInstructionCache(dbg->process, target, size);
+    breakpoint_rewrite(dbg, address, bytes, size);
+    return 1;
 }
 
 /* ---- call stack ------------------------------------------------------- */

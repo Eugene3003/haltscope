@@ -6,11 +6,33 @@
 
 #include "haltscope.h"
 
+/*
+ * Do what the user asked, with the thread they are looking at. The thread that
+ * stopped may sit on a breakpoint it has already reported: if the command is
+ * for another thread, that one is first stepped off it.
+ */
+static int resume(Debugger *dbg, DWORD stopped, Action action)
+{
+    DWORD chosen = dbg->current_thread;
+    Registers registers;
+
+    if (chosen != stopped && registers_read(dbg, stopped, &registers) &&
+        breakpoint_at(dbg, registers.ip)) {
+        dbg->has_pending = 1;
+        dbg->pending_action = action;
+        dbg->pending_thread = chosen;
+        step_prepare(dbg, stopped, 0);
+        return 1;
+    }
+    return plan_start(dbg, chosen, action);
+}
+
 /* Talk to the user, then do what they asked. */
 static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
 {
     step_end(dbg);
     plan_cancel(dbg);
+    dbg->has_pending = 0;
     dbg->current_thread = thread_id;
 
     for (;;) {
@@ -19,7 +41,7 @@ static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
             dbg->quit = 1;
             return;
         }
-        if (plan_start(dbg, dbg->current_thread, action))
+        if (resume(dbg, thread_id, action))
             return;
     }
 }
@@ -32,6 +54,17 @@ static void advance_plan(Debugger *dbg, DWORD thread_id, DWORD64 address)
         print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     }
+}
+
+/* The other thread is off its breakpoint: now the command that was waiting. */
+static void start_pending(Debugger *dbg)
+{
+    DWORD chosen = dbg->pending_thread;
+
+    dbg->has_pending = 0;
+    dbg->current_thread = chosen;
+    if (!plan_start(dbg, chosen, dbg->pending_action))
+        stop_and_prompt(dbg, chosen);
 }
 
 /* ---- exceptions ------------------------------------------------------- */
@@ -119,7 +152,7 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
             return;
         }
         dbg->current_thread = thread_id;
-        printf("breakpoint %d hit: ", (int)(bp - dbg->breakpoints) + 1);
+        print_hit(dbg, thread_id, bp);
         print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     } else if (!dbg->started) {
@@ -152,7 +185,9 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         if (dbg->stepping && thread_id == dbg->step_thread) {
             int report = dbg->report_step;
             step_end(dbg);
-            if (report)
+            if (dbg->has_pending)
+                start_pending(dbg);
+            else if (report)
                 advance_plan(dbg, thread_id, address);
         }
         return DBG_CONTINUE;
@@ -165,8 +200,11 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
 
     /* the instruction we were stepping raised something */
     int step_failed = dbg->stepping && thread_id == dbg->step_thread && dbg->report_step;
-    if (dbg->stepping && thread_id == dbg->step_thread)
+    if (dbg->stepping && thread_id == dbg->step_thread) {
         step_end(dbg);
+        if (dbg->has_pending)
+            start_pending(dbg);
+    }
 
     if (event->u.Exception.dwFirstChance) {
         /* the program may handle this itself, so hand it over */

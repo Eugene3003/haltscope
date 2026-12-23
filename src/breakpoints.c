@@ -166,6 +166,19 @@ void breakpoint_lift(Debugger *dbg, const Breakpoint *bp)
     write_byte(dbg->process, bp->address, bp->original);
 }
 
+/* The user wrote over some code: keep our int3 and remember the new byte. */
+void breakpoint_rewrite(Debugger *dbg, DWORD64 address,
+                        const unsigned char *bytes, size_t size)
+{
+    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+        Breakpoint *bp = &dbg->breakpoints[i];
+        if (is_planted(bp) && bp->address >= address && bp->address - address < size) {
+            bp->original = bytes[bp->address - address];
+            breakpoint_plant(dbg, bp);
+        }
+    }
+}
+
 /* Show the program's own bytes, not our int3, in memory dumps. */
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
                      unsigned char *bytes, size_t size)

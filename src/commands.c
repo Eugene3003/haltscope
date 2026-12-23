@@ -25,6 +25,9 @@ static const char HELP[] =
     "  u [where] [n]  show n instructions of assembly, from here if omitted\n"
     "  l [where]      show source lines around here or <where>\n"
     "  bt             show the call stack\n"
+    "  t [number]     list the threads, or look at another one\n"
+    "  w <where> <b>  write hex bytes into memory\n"
+    "  set <reg> <v>  change a register\n"
     "  q              end the program and quit\n"
     "  h              show this help\n";
 
@@ -49,6 +52,8 @@ static DWORD64 *register_slot(Registers *registers, const char *name)
 
     if (strcmp(name, "rip") == 0)
         return &registers->ip;
+    if (strcmp(name, "efl") == 0)
+        return &registers->flags;
     for (int i = 0; i < 16; i++)
         if (strcmp(name, names[i]) == 0)
             return &registers->general[i];
@@ -148,6 +153,17 @@ void print_location(Debugger *dbg, DWORD64 address)
         print_source_line(&source);
 }
 
+/* "breakpoint 1 hit: ", naming the thread if it is not the first one. */
+void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp)
+{
+    const Thread *thread = find_thread(dbg, thread_id);
+
+    printf("breakpoint %d hit", (int)(bp - dbg->breakpoints) + 1);
+    if (thread && thread->number != 1)
+        printf(" in thread %d", thread->number);
+    printf(": ");
+}
+
 void print_registers(Debugger *dbg)
 {
     static const char *const order[] = {
@@ -227,6 +243,117 @@ static void list_breakpoints(Debugger *dbg)
     }
     if (!shown)
         printf("no breakpoints\n");
+}
+
+static void list_threads(Debugger *dbg)
+{
+    for (size_t i = 0; i < dbg->thread_count; i++) {
+        const Thread *thread = &dbg->threads[i];
+        Registers registers;
+        SourceLine source;
+        char where[512] = "?";
+        int known = registers_read(dbg, thread->id, &registers);
+
+        if (known)
+            symbols_describe(dbg->process, registers.ip, where, sizeof where);
+        printf("%c %2d  id %-6lu %s",
+               thread->id == dbg->current_thread ? '*' : ' ',
+               thread->number, thread->id, where);
+        if (known && lines_at(dbg->process, registers.ip, &source))
+            printf(" at %s:%d", source_name(source.file), source.line);
+        printf("\n");
+    }
+}
+
+/* "t" lists the threads; "t 2" looks at another one. */
+static void show_threads(Debugger *dbg, const char *wanted)
+{
+    DWORD64 number;
+    Registers registers;
+
+    if (!wanted) {
+        list_threads(dbg);
+        return;
+    }
+    if (parse_number(wanted, &number)) {
+        for (size_t i = 0; i < dbg->thread_count; i++) {
+            if ((DWORD64)dbg->threads[i].number != number)
+                continue;
+            dbg->current_thread = dbg->threads[i].id;
+            if (registers_read(dbg, dbg->current_thread, &registers)) {
+                printf("thread %d: ", dbg->threads[i].number);
+                print_location(dbg, registers.ip);
+            }
+            return;
+        }
+    }
+    printf("there is no thread %s (t lists them)\n", wanted);
+}
+
+/* A number, a negative number, or anything parse_address understands. */
+static int parse_value(Debugger *dbg, const char *text, DWORD64 *value)
+{
+    if (text[0] == '-' && parse_number(text + 1, value)) {
+        *value = 0 - *value;
+        return 1;
+    }
+    return parse_address(dbg, text, value);
+}
+
+static void set_register(Debugger *dbg, const char *name, const char *text)
+{
+    Registers registers;
+    DWORD64 value, *slot;
+
+    if (!name || !text) {
+        printf("usage: set <register> <value>\n");
+        return;
+    }
+    if (!registers_read(dbg, dbg->current_thread, &registers))
+        return;
+    slot = register_slot(&registers, name + (*name == '$'));
+    if (!slot) {
+        printf("unknown register: %s\n", name);
+    } else if (!parse_value(dbg, text, &value)) {
+        printf("unknown value: %s\n", text);
+    } else {
+        *slot = value;
+        if (registers_write(dbg, dbg->current_thread, &registers))
+            printf("%s = 0x%llx\n", name + (*name == '$'), (unsigned long long)value);
+        else
+            printf("cannot set %s\n", name);
+    }
+}
+
+/* "w <where> 90 90": byte is the first of them, strtok has the rest. */
+static void write_memory(Debugger *dbg, const char *where, const char *byte)
+{
+    unsigned char bytes[64];
+    size_t count = 0;
+    DWORD64 address;
+
+    if (!where || !byte) {
+        printf("usage: w <address> <hex bytes>, for example w $rsp 41 42\n");
+        return;
+    }
+    if (!parse_address(dbg, where, &address)) {
+        printf("unknown name or address: %s\n", where);
+        return;
+    }
+    for (; byte; byte = strtok(NULL, " \t\r\n")) {
+        size_t length = strlen(byte);
+        if (count == sizeof bytes || length > 2 ||
+            strspn(byte, "0123456789abcdefABCDEF") != length) {
+            printf("bytes are one or two hex digits each, %d at most\n",
+                   (int)sizeof bytes);
+            return;
+        }
+        bytes[count++] = (unsigned char)strtoul(byte, NULL, 16);
+    }
+    if (memory_write(dbg, address, bytes, count))
+        print_memory(dbg, address, count);
+    else
+        printf("cannot write memory at 0x%llx\n", (unsigned long long)address);
 }
 
 /* ---- the prompt ------------------------------------------------------- */
@@ -375,6 +502,12 @@ Action commands_prompt(Debugger *dbg)
             show_assembly(dbg, first, second);
         } else if (is(command, "l", "list")) {
             show_source(dbg, first);
+        } else if (is(command, "t", "thread")) {
+            show_threads(dbg, first);
+        } else if (is(command, "w", "write")) {
+            write_memory(dbg, first, second);
+        } else if (strcmp(command, "set") == 0) {
+            set_register(dbg, first, second);
         } else if (is(command, "h", "help")) {
             printf("%s", HELP);
         } else {

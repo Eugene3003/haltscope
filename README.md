@@ -9,7 +9,8 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Crash report:** what went wrong, where, the registers and the call stack
 - **Breakpoints:** by function name or address
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
-- **Inspection:** registers, memory and call stack whenever the program is stopped
+- **Inspection:** registers, memory, call stack and threads whenever the program is stopped
+- **Changing things:** write into memory and set registers
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
 - Shows the program's `OutputDebugString` messages
@@ -43,6 +44,9 @@ Commands at the `(hs)` prompt:
 | `u [where] [count]` | disassemble, from the current instruction if omitted |
 | `l [where]` | list source lines around here or around `<where>` |
 | `bt` | show the call stack |
+| `t [number]` | list the threads, or look at another one |
+| `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
+| `set <register> <value>` | change a register, for example `set rcx 10` |
 | `q` | end the program and quit |
 | `h` | show help |
 

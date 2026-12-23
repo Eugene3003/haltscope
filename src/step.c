@@ -200,7 +200,7 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
 
     const Breakpoint *bp = breakpoint_at(dbg, address);
     if (bp && bp->state == BP_SET) {
-        printf("breakpoint %d hit: ", (int)(bp - dbg->breakpoints) + 1);
+        print_hit(dbg, thread_id, bp);
         return 1;
     }
     if (++plan->steps > MAX_LINE_STEPS) {
