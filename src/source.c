@@ -64,6 +64,22 @@ static int next_line(FILE *file, char *text, size_t size)
     return 1;
 }
 
+/* Asked for every stepped instruction, so the last answer is remembered. */
+int source_exists(const char *path)
+{
+    static const char *last_path;
+    static int last_answer;
+
+    if (path != last_path) {
+        FILE *file = open_source(path);
+        last_answer = file != NULL;
+        if (file)
+            fclose(file);
+        last_path = path;
+    }
+    return last_answer;
+}
+
 int source_read_line(const char *path, int number, char *text, size_t size)
 {
     FILE *file = open_source(path);

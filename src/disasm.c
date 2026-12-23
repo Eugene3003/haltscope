@@ -103,6 +103,9 @@ int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out)
     out->address = address;
     out->length = insn->size;
     out->is_call = cs_insn_group(engine, insn, CS_GRP_CALL);
+    out->is_jump = insn->id == X86_INS_JMP;
+    out->is_repeat = insn->detail->x86.prefix[0] == X86_PREFIX_REP ||
+                     insn->detail->x86.prefix[0] == X86_PREFIX_REPNE;
     snprintf(out->text, sizeof out->text, "%s%s%s", insn->mnemonic,
              insn->op_str[0] ? " " : "", insn->op_str);
 
@@ -130,8 +133,8 @@ int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out)
 /* A listing: '*' marks a breakpoint, '->' where the program is. */
 void disasm_print(Debugger *dbg, DWORD64 address, int count)
 {
-    CONTEXT context = {0};
-    int have_context = read_context(dbg, dbg->current_thread, &context);
+    Registers registers;
+    int known = registers_read(dbg, dbg->current_thread, &registers);
 
     for (int i = 0; i < count; i++) {
         Instruction insn;
@@ -144,7 +147,7 @@ void disasm_print(Debugger *dbg, DWORD64 address, int count)
         symbols_name(dbg->process, address, name, sizeof name);
         printf("%c%s 0x%016llx  %-22s %s\n",
                breakpoint_at(dbg, address) ? '*' : ' ',
-               have_context && context.Rip == address ? "->" : "  ",
+               known && registers.ip == address ? "->" : "  ",
                (unsigned long long)address, name, insn.text);
         address += (DWORD64)insn.length;
     }

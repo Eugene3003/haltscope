@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "haltscope.h"
-#include <dbghelp.h>        /* needs windows.h first, from haltscope.h */
 
 #define MAX_DUMP 4096
 #define MAX_FRAMES 64
@@ -18,7 +17,9 @@ static const char HELP[] =
     "  bl             list breakpoints\n"
     "  d <number>     delete a breakpoint\n"
     "  c              continue\n"
-    "  s              step one instruction\n"
+    "  s, n           step one source line: into calls (s) or over them (n)\n"
+    "  si, ni         step one instruction: into calls (si) or over them (ni)\n"
+    "  finish         run until this function returns\n"
     "  r              show registers\n"
     "  x <where> [n]  show n bytes of memory (64 if omitted); <where> may be $rsp\n"
     "  u [where] [n]  show n instructions of assembly, from here if omitted\n"
@@ -38,26 +39,32 @@ static int parse_number(const char *text, DWORD64 *value)
     return *end == '\0';
 }
 
+/* The register called name, inside a set read from a thread. */
+static DWORD64 *register_slot(Registers *registers, const char *name)
+{
+    static const char *const names[16] = {
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+
+    if (strcmp(name, "rip") == 0)
+        return &registers->ip;
+    for (int i = 0; i < 16; i++)
+        if (strcmp(name, names[i]) == 0)
+            return &registers->general[i];
+    return NULL;
+}
+
 static int register_value(Debugger *dbg, const char *name, DWORD64 *value)
 {
-    CONTEXT c = {0};
-    if (!read_context(dbg, dbg->current_thread, &c))
+    Registers registers;
+    if (!registers_read(dbg, dbg->current_thread, &registers))
         return 0;
 
-    const struct { const char *name; DWORD64 value; } registers[] = {
-        {"rax", c.Rax}, {"rbx", c.Rbx}, {"rcx", c.Rcx}, {"rdx", c.Rdx},
-        {"rsi", c.Rsi}, {"rdi", c.Rdi}, {"rbp", c.Rbp}, {"rsp", c.Rsp},
-        {"r8",  c.R8},  {"r9",  c.R9},  {"r10", c.R10}, {"r11", c.R11},
-        {"r12", c.R12}, {"r13", c.R13}, {"r14", c.R14}, {"r15", c.R15},
-        {"rip", c.Rip},
-    };
-    for (size_t i = 0; i < sizeof registers / sizeof *registers; i++) {
-        if (strcmp(name, registers[i].name) == 0) {
-            *value = registers[i].value;
-            return 1;
-        }
-    }
-    return 0;
+    const DWORD64 *slot = register_slot(&registers, name);
+    if (slot)
+        *value = *slot;
+    return slot != NULL;
 }
 
 /* "file.c:12" */
@@ -143,54 +150,37 @@ void print_location(Debugger *dbg, DWORD64 address)
 
 void print_registers(Debugger *dbg)
 {
-    CONTEXT c = {0};
-    if (!read_context(dbg, dbg->current_thread, &c)) {
+    static const char *const order[] = {
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rip", "rsp", "rbp",
+        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+    Registers registers;
+
+    if (!registers_read(dbg, dbg->current_thread, &registers)) {
         printf("cannot read the registers\n");
         return;
     }
-
-    const struct { const char *name; DWORD64 value; } registers[] = {
-        {"rax", c.Rax}, {"rbx", c.Rbx}, {"rcx", c.Rcx},
-        {"rdx", c.Rdx}, {"rsi", c.Rsi}, {"rdi", c.Rdi},
-        {"rip", c.Rip}, {"rsp", c.Rsp}, {"rbp", c.Rbp},
-        {"r8 ", c.R8},  {"r9 ", c.R9},  {"r10", c.R10},
-        {"r11", c.R11}, {"r12", c.R12}, {"r13", c.R13},
-        {"r14", c.R14}, {"r15", c.R15}, {"efl", c.EFlags},
-    };
-    for (size_t i = 0; i < sizeof registers / sizeof *registers; i++)
-        printf("  %s %016llx%s", registers[i].name,
-               (unsigned long long)registers[i].value, i % 3 == 2 ? "\n" : "");
+    for (size_t i = 0; i < sizeof order / sizeof *order; i++)
+        printf("  %-3s %016llx%s", order[i],
+               (unsigned long long)*register_slot(&registers, order[i]),
+               i % 3 == 2 ? "\n" : "");
+    printf("  efl %016llx\n", (unsigned long long)registers.flags);
 }
 
-/* Walk the chain of callers, newest first. */
+/* The chain of callers, newest first. */
 void print_stack(Debugger *dbg)
 {
-    CONTEXT context = {0};
-    Thread *thread = find_thread(dbg, dbg->current_thread);
-    if (!thread || !read_context(dbg, dbg->current_thread, &context))
-        return;
+    DWORD64 frames[MAX_FRAMES];
+    int count = stack_addresses(dbg, dbg->current_thread, frames, MAX_FRAMES);
 
-    STACKFRAME64 frame = {0};
-    frame.AddrPC.Offset = context.Rip;
-    frame.AddrPC.Mode = AddrModeFlat;
-    frame.AddrFrame.Offset = context.Rbp;
-    frame.AddrFrame.Mode = AddrModeFlat;
-    frame.AddrStack.Offset = context.Rsp;
-    frame.AddrStack.Mode = AddrModeFlat;
-
-    for (int i = 0; i < MAX_FRAMES; i++) {
+    for (int i = 0; i < count; i++) {
         char where[512];
-        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, dbg->process, thread->handle,
-                         &frame, &context, NULL, SymFunctionTableAccess64,
-                         SymGetModuleBase64, NULL) ||
-            frame.AddrPC.Offset == 0)
-            break;
-        symbols_describe(dbg->process, frame.AddrPC.Offset, where, sizeof where);
-        printf("  #%d %s", i, where);
-
-        /* callers hold the return address: the line is that of the call before it */
         SourceLine source;
-        if (lines_at(dbg->process, frame.AddrPC.Offset - (i > 0), &source))
+
+        symbols_describe(dbg->process, frames[i], where, sizeof where);
+        printf("  #%d %s", i, where);
+        /* callers hold the return address: the line is that of the call before it */
+        if (lines_at(dbg->process, frames[i] - (i > 0), &source))
             printf(" at %s:%d", source_name(source.file), source.line);
         printf("\n");
     }
@@ -244,6 +234,27 @@ static void list_breakpoints(Debugger *dbg)
 static int is(const char *command, const char *shorter, const char *longer)
 {
     return strcmp(command, shorter) == 0 || strcmp(command, longer) == 0;
+}
+
+/* Is this a command that lets the program run again? */
+static int is_move(const char *command, Action *action)
+{
+    static const struct { const char *shorter, *longer; Action action; } moves[] = {
+        {"c",   "continue", ACTION_CONTINUE},
+        {"s",   "step",     ACTION_STEP},
+        {"n",   "next",     ACTION_NEXT},
+        {"si",  "stepi",    ACTION_STEP_INSTRUCTION},
+        {"ni",  "nexti",    ACTION_NEXT_INSTRUCTION},
+        {"fin", "finish",   ACTION_FINISH},
+    };
+
+    for (size_t i = 0; i < sizeof moves / sizeof *moves; i++) {
+        if (is(command, moves[i].shorter, moves[i].longer)) {
+            *action = moves[i].action;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void set_breakpoint(Debugger *dbg, const char *where)
@@ -333,12 +344,13 @@ Action commands_prompt(Debugger *dbg)
         if (!command)
             continue;
 
-        if (is(command, "c", "continue") || is(command, "s", "step")) {
+        Action action;
+        if (is_move(command, &action)) {
             if (dbg->crashed) {
                 printf("the program crashed and cannot go on; it will exit now\n");
                 return ACTION_CONTINUE;
             }
-            return command[0] == 's' ? ACTION_STEP : ACTION_CONTINUE;
+            return action;
         } else if (is(command, "q", "quit")) {
             return ACTION_QUIT;
         } else if (is(command, "b", "break")) {

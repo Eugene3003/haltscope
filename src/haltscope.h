@@ -13,13 +13,45 @@ typedef struct {
     int suspended;              /* we paused it while another thread steps */
 } Thread;
 
-typedef enum { BP_FREE, BP_SET, BP_DELETED } BreakpointState;
+typedef enum { BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY } BreakpointState;
 
 typedef struct {
     BreakpointState state;
     DWORD64 address;
     unsigned char original;     /* the byte that int3 replaced */
 } Breakpoint;
+
+/* What the user asked for at the prompt. */
+typedef enum {
+    ACTION_CONTINUE,
+    ACTION_STEP,                /* one source line, into calls */
+    ACTION_NEXT,                /* one source line, over calls */
+    ACTION_STEP_INSTRUCTION,
+    ACTION_NEXT_INSTRUCTION,
+    ACTION_FINISH,              /* until this function returns */
+    ACTION_QUIT
+} Action;
+
+/* How to carry it out (step.c). */
+typedef enum {
+    PLAN_NONE,
+    PLAN_INSTRUCTION,
+    PLAN_OVER_INSTRUCTION,
+    PLAN_LINE,
+    PLAN_OVER_LINE,
+    PLAN_FINISH
+} PlanKind;
+
+typedef struct {
+    PlanKind kind;
+    DWORD thread;
+    const char *file;           /* the line a line step started on */
+    int line;
+    DWORD64 return_stack;       /* the temporary breakpoint counts from here up */
+    int entered_call;           /* the last step went into a call */
+    int to_body;                /* stepping past a new function's prologue */
+    int steps;
+} Plan;
 
 typedef struct {
     HANDLE process;
@@ -29,13 +61,15 @@ typedef struct {
     size_t thread_capacity;
     DWORD current_thread;       /* the thread the prompt talks about */
 
-    Breakpoint breakpoints[MAX_BREAKPOINTS];
+    /* the last one is the stepper's own, temporary breakpoint */
+    Breakpoint breakpoints[MAX_BREAKPOINTS + 1];
 
     /* single-step state */
     int stepping;               /* the trap flag is set on step_thread */
     DWORD step_thread;
-    int stop_after_step;        /* the user asked for one step */
+    int report_step;            /* the plan waits for this step */
     Breakpoint *lifted;         /* breakpoint taken out during this step */
+    Plan plan;
 
     int started;                /* Windows' own first breakpoint has passed */
     int stop_at_start;
@@ -44,18 +78,43 @@ typedef struct {
     int failed;
 } Debugger;
 
-typedef enum { ACTION_CONTINUE, ACTION_STEP, ACTION_QUIT } Action;
+/* Register numbers, in the order the CPU uses. */
+enum { REG_AX, REG_CX, REG_DX, REG_BX, REG_SP, REG_BP, REG_SI, REG_DI };
+
+typedef struct {
+    DWORD64 ip, flags;
+    DWORD64 general[16];
+} Registers;
 
 /* debugger.c */
 int debugger_run(const char *program, char *command_line, int stop_at_start);
-int read_context(Debugger *dbg, DWORD thread_id, CONTEXT *context);
+
+/* target.c: threads, registers, call stack */
 Thread *find_thread(Debugger *dbg, DWORD id);
+void add_thread(Debugger *dbg, DWORD id, HANDLE handle);
+void remove_thread(Debugger *dbg, DWORD id);
+void suspend_other_threads(Debugger *dbg, DWORD keep);
+void resume_threads(Debugger *dbg);
+int registers_read(Debugger *dbg, DWORD thread_id, Registers *registers);
+int registers_write(Debugger *dbg, DWORD thread_id, const Registers *registers);
+void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address);
+int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max);
+
+/* step.c: running on from a stop */
+void step_prepare(Debugger *dbg, DWORD thread_id, int report);
+void step_end(Debugger *dbg);
+int plan_start(Debugger *dbg, DWORD thread_id, Action action); /* 0: cannot */
+int plan_is_back(Debugger *dbg, DWORD thread_id);
+int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address);
+void plan_cancel(Debugger *dbg);
 
 /* breakpoints.c */
 int breakpoint_add(Debugger *dbg, DWORD64 address);     /* number, or -1 */
+int breakpoint_add_temporary(Debugger *dbg, DWORD64 address);
+void breakpoint_remove_temporary(Debugger *dbg);
 int breakpoint_delete(Debugger *dbg, int number);
 Breakpoint *breakpoint_at(Debugger *dbg, DWORD64 address);
-int breakpoint_was_deleted(const Debugger *dbg, DWORD64 address);
+int breakpoint_is_gone(Debugger *dbg, DWORD64 address);
 void breakpoint_plant(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_lift(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
@@ -66,6 +125,8 @@ typedef struct {
     DWORD64 address;
     int length;                 /* in bytes */
     int is_call;
+    int is_jump;                /* an unconditional jmp */
+    int is_repeat;              /* has a "rep" prefix */
     char text[320];             /* "call 0x140001000  <square>" */
 } Instruction;
 
@@ -107,6 +168,7 @@ int lines_find(HANDLE process, const char *file, int line, DWORD64 *address,
 /* source.c */
 void source_set_program(const char *path);
 const char *source_name(const char *path);
+int source_exists(const char *path);
 int source_read_line(const char *path, int number, char *text, size_t size);
 int source_list(const char *path, int first, int last, int current);
 

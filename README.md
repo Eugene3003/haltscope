@@ -8,7 +8,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 
 - **Crash report:** what went wrong, where, the registers and the call stack
 - **Breakpoints:** by function name or address
-- **Stepping:** continue, or run one CPU instruction at a time
+- **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory and call stack whenever the program is stopped
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
@@ -35,7 +35,9 @@ Commands at the `(hs)` prompt:
 | `bl` | list breakpoints |
 | `d <number>` | delete a breakpoint |
 | `c` | continue |
-| `s` | step one instruction |
+| `s`, `n` | step one source line, into calls (`s`) or over them (`n`) |
+| `si`, `ni` | step one instruction, into or over calls |
+| `finish` | run until the current function returns |
 | `r` | show registers |
 | `x <where> [bytes]` | show memory, for example `x $rsp 32` |
 | `u [where] [count]` | disassemble, from the current instruction if omitted |
@@ -45,6 +47,8 @@ Commands at the `(hs)` prompt:
 | `h` | show help |
 
 `<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`).
+
+Where there is no line information, `s` and `n` step one instruction.
 
 ## Example
 

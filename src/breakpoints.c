@@ -28,25 +28,39 @@ static int is_code(HANDLE process, DWORD64 address)
                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 }
 
+static int is_planted(const Breakpoint *bp)
+{
+    return bp->state == BP_SET || bp->state == BP_TEMPORARY;
+}
+
 Breakpoint *breakpoint_at(Debugger *dbg, DWORD64 address)
 {
-    for (int i = 0; i < MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
-        if (bp->state == BP_SET && bp->address == address)
+        if (is_planted(bp) && bp->address == address)
             return bp;
     }
     return NULL;
 }
 
-/* A thread may still report an int3 that we removed a moment ago. */
-int breakpoint_was_deleted(const Debugger *dbg, DWORD64 address)
+static int read_byte(HANDLE process, DWORD64 address, unsigned char *byte)
 {
-    for (int i = 0; i < MAX_BREAKPOINTS; i++) {
-        const Breakpoint *bp = &dbg->breakpoints[i];
-        if (bp->state == BP_DELETED && bp->address == address)
-            return 1;
-    }
-    return 0;
+    return ReadProcessMemory(process, (const void *)(uintptr_t)address, byte, 1, NULL) != 0;
+}
+
+/*
+ * A thread may still report an int3 that we removed a moment ago: there is no
+ * int3 at that address any more.
+ */
+int breakpoint_is_gone(Debugger *dbg, DWORD64 address)
+{
+    unsigned char byte, before;
+
+    if (!read_byte(dbg->process, address, &byte) || byte == INT3)
+        return 0;
+    /* in the two byte form, CD 03, Windows gives the address of the 03 */
+    return !(byte == 0x03 && read_byte(dbg->process, address - 1, &before) &&
+             before == 0xCD);
 }
 
 static Breakpoint *free_slot(Debugger *dbg)
@@ -97,6 +111,39 @@ int breakpoint_add(Debugger *dbg, DWORD64 address)
     return (int)(bp - dbg->breakpoints) + 1;
 }
 
+/*
+ * The stepper's "run to here". Returns 1 if the program will now stop there:
+ * either we planted it, or the user has a breakpoint there already.
+ */
+int breakpoint_add_temporary(Debugger *dbg, DWORD64 address)
+{
+    Breakpoint *bp = &dbg->breakpoints[MAX_BREAKPOINTS];
+    unsigned char original;
+
+    breakpoint_remove_temporary(dbg);
+    if (breakpoint_at(dbg, address))
+        return 1;
+    if (!is_code(dbg->process, address) ||
+        !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)address,
+                           &original, 1, NULL) ||
+        original == INT3 || !write_byte(dbg->process, address, INT3))
+        return 0;
+
+    bp->state = BP_TEMPORARY;
+    bp->address = address;
+    bp->original = original;
+    return 1;
+}
+
+void breakpoint_remove_temporary(Debugger *dbg)
+{
+    Breakpoint *bp = &dbg->breakpoints[MAX_BREAKPOINTS];
+    if (bp->state == BP_TEMPORARY) {
+        breakpoint_lift(dbg, bp);
+        bp->state = BP_DELETED;
+    }
+}
+
 int breakpoint_delete(Debugger *dbg, int number)
 {
     if (number < 1 || number > MAX_BREAKPOINTS ||
@@ -123,9 +170,9 @@ void breakpoint_lift(Debugger *dbg, const Breakpoint *bp)
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
                      unsigned char *bytes, size_t size)
 {
-    for (int i = 0; i < MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
         const Breakpoint *bp = &dbg->breakpoints[i];
-        if (bp->state == BP_SET && bp->address >= address && bp->address - address < size)
+        if (is_planted(bp) && bp->address >= address && bp->address - address < size)
             bytes[bp->address - address] = bp->original;
     }
 }

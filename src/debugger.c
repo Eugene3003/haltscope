@@ -6,143 +6,32 @@
 
 #include "haltscope.h"
 
-#define TRAP_FLAG 0x100    /* CPU flag: raise an exception after one instruction */
-
-/* ---- threads ---------------------------------------------------------- */
-
-Thread *find_thread(Debugger *dbg, DWORD id)
-{
-    for (size_t i = 0; i < dbg->thread_count; i++)
-        if (dbg->threads[i].id == id)
-            return &dbg->threads[i];
-    return NULL;
-}
-
-static void add_thread(Debugger *dbg, DWORD id, HANDLE handle)
-{
-    if (dbg->thread_count == dbg->thread_capacity) {
-        size_t capacity = dbg->thread_capacity ? dbg->thread_capacity * 2 : 16;
-        Thread *threads = realloc(dbg->threads, capacity * sizeof *threads);
-        if (!threads)
-            return;
-        dbg->threads = threads;
-        dbg->thread_capacity = capacity;
-    }
-    dbg->threads[dbg->thread_count++] = (Thread){ .id = id, .handle = handle };
-}
-
-static void remove_thread(Debugger *dbg, DWORD id)
-{
-    Thread *thread = find_thread(dbg, id);
-    if (thread)
-        *thread = dbg->threads[--dbg->thread_count];
-}
-
-static void suspend_other_threads(Debugger *dbg, DWORD keep)
-{
-    for (size_t i = 0; i < dbg->thread_count; i++) {
-        Thread *thread = &dbg->threads[i];
-        if (thread->id != keep && SuspendThread(thread->handle) != (DWORD)-1)
-            thread->suspended = 1;
-    }
-}
-
-static void resume_threads(Debugger *dbg)
-{
-    for (size_t i = 0; i < dbg->thread_count; i++) {
-        Thread *thread = &dbg->threads[i];
-        if (thread->suspended) {
-            ResumeThread(thread->handle);
-            thread->suspended = 0;
-        }
-    }
-}
-
-/* ---- registers -------------------------------------------------------- */
-
-int read_context(Debugger *dbg, DWORD thread_id, CONTEXT *context)
-{
-    Thread *thread = find_thread(dbg, thread_id);
-    if (!thread)
-        return 0;
-    context->ContextFlags = CONTEXT_FULL;
-    return GetThreadContext(thread->handle, context) != 0;
-}
-
-static void write_context(Debugger *dbg, DWORD thread_id, const CONTEXT *context)
-{
-    Thread *thread = find_thread(dbg, thread_id);
-    if (thread)
-        SetThreadContext(thread->handle, context);
-}
-
-static void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address)
-{
-    CONTEXT context = {0};
-    if (read_context(dbg, thread_id, &context)) {
-        context.Rip = address;
-        write_context(dbg, thread_id, &context);
-    }
-}
-
-/* ---- stepping --------------------------------------------------------- */
-
-/*
- * Get the stopped thread ready to run again. If it sits on a breakpoint, the
- * int3 must come out for exactly one instruction and then go back in.
- */
-static void prepare_resume(Debugger *dbg, DWORD thread_id, int single)
-{
-    CONTEXT context = {0};
-    if (!read_context(dbg, thread_id, &context))
-        return;
-
-    Breakpoint *bp = breakpoint_at(dbg, context.Rip);
-    if (!bp && !single)
-        return;
-
-    if (bp) {
-        breakpoint_lift(dbg, bp);
-        suspend_other_threads(dbg, thread_id);  /* so none slips past the gap */
-        dbg->lifted = bp;
-    }
-    context.EFlags |= TRAP_FLAG;
-    write_context(dbg, thread_id, &context);
-    dbg->stepping = 1;
-    dbg->step_thread = thread_id;
-    dbg->stop_after_step = single;
-}
-
-static void end_step(Debugger *dbg)
-{
-    if (!dbg->stepping)
-        return;
-
-    if (dbg->lifted) {
-        breakpoint_plant(dbg, dbg->lifted);
-        resume_threads(dbg);
-        dbg->lifted = NULL;
-    }
-
-    CONTEXT context = {0};
-    if (read_context(dbg, dbg->step_thread, &context) && (context.EFlags & TRAP_FLAG)) {
-        context.EFlags &= ~TRAP_FLAG;
-        write_context(dbg, dbg->step_thread, &context);
-    }
-    dbg->stepping = 0;
-}
-
 /* Talk to the user, then do what they asked. */
 static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
 {
-    end_step(dbg);
+    step_end(dbg);
+    plan_cancel(dbg);
     dbg->current_thread = thread_id;
 
-    Action action = commands_prompt(dbg);
-    if (action == ACTION_QUIT)
-        dbg->quit = 1;
-    else
-        prepare_resume(dbg, thread_id, action == ACTION_STEP);
+    for (;;) {
+        Action action = commands_prompt(dbg);
+        if (action == ACTION_QUIT) {
+            dbg->quit = 1;
+            return;
+        }
+        if (plan_start(dbg, dbg->current_thread, action))
+            return;
+    }
+}
+
+/* A plan moved on. Stop here if it is complete. */
+static void advance_plan(Debugger *dbg, DWORD thread_id, DWORD64 address)
+{
+    dbg->current_thread = thread_id;
+    if (plan_advance(dbg, thread_id, address)) {
+        print_location(dbg, address);
+        stop_and_prompt(dbg, thread_id);
+    }
 }
 
 /* ---- exceptions ------------------------------------------------------- */
@@ -215,11 +104,20 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
         /* the int3 already ran: back up so the real instruction runs next */
         set_instruction_pointer(dbg, thread_id, address);
         /*
-         * Another thread arrived while this breakpoint handling was half done
-         * (one breakpoint is out, one thread is stepping): it will hit again.
+         * Another thread arrived while a breakpoint was out for a step: it
+         * will hit this one again when it runs.
          */
         if (dbg->lifted && thread_id != dbg->step_thread)
             return;
+        if (bp->state == BP_TEMPORARY) {
+            if (plan_is_back(dbg, thread_id)) {
+                breakpoint_remove_temporary(dbg);
+                advance_plan(dbg, thread_id, address);
+            } else {                /* another thread, or a deeper call */
+                step_prepare(dbg, thread_id, 0);
+            }
+            return;
+        }
         dbg->current_thread = thread_id;
         printf("breakpoint %d hit: ", (int)(bp - dbg->breakpoints) + 1);
         print_location(dbg, address);
@@ -232,7 +130,8 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
                    "set breakpoints, then type c (h for help)\n");
             stop_and_prompt(dbg, thread_id);
         }
-    } else if (breakpoint_was_deleted(dbg, address)) {
+    } else if (breakpoint_is_gone(dbg, address)) {
+        /* a thread reporting an int3 that we removed a moment ago */
         set_instruction_pointer(dbg, thread_id, address);
     } else {
         dbg->current_thread = thread_id;
@@ -251,13 +150,10 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
 
     if (record->ExceptionCode == EXCEPTION_SINGLE_STEP) {
         if (dbg->stepping && thread_id == dbg->step_thread) {
-            int stop = dbg->stop_after_step;
-            end_step(dbg);
-            if (stop) {
-                dbg->current_thread = thread_id;
-                print_location(dbg, address);
-                stop_and_prompt(dbg, thread_id);
-            }
+            int report = dbg->report_step;
+            step_end(dbg);
+            if (report)
+                advance_plan(dbg, thread_id, address);
         }
         return DBG_CONTINUE;
     }
@@ -267,20 +163,28 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         return DBG_CONTINUE;
     }
 
+    /* the instruction we were stepping raised something */
+    int step_failed = dbg->stepping && thread_id == dbg->step_thread && dbg->report_step;
+    if (dbg->stepping && thread_id == dbg->step_thread)
+        step_end(dbg);
+
     if (event->u.Exception.dwFirstChance) {
         /* the program may handle this itself, so hand it over */
-        if (dbg->stepping && thread_id == dbg->step_thread)
-            end_step(dbg);
         if (is_fault(record->ExceptionCode)) {
             symbols_describe(dbg->process, address, where, sizeof where);
             printf("first-chance %s at %s (passed to the program)\n",
                    exception_name(record->ExceptionCode), where);
         }
+        if (step_failed) {
+            plan_cancel(dbg);
+            printf("the step is over: the program handles the exception and runs on\n");
+        }
         return DBG_EXCEPTION_NOT_HANDLED;
     }
 
     /* second chance: nothing handled it and the program is about to die */
-    end_step(dbg);
+    step_end(dbg);
+    plan_cancel(dbg);
     dbg->current_thread = thread_id;
     dbg->crashed = 1;
     report_crash(dbg, record);
@@ -310,6 +214,15 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
     }
     if (info->hFile)
         CloseHandle(info->hFile);
+}
+
+static void on_thread_exit(Debugger *dbg, DWORD thread_id)
+{
+    if (dbg->stepping && thread_id == dbg->step_thread)
+        step_end(dbg);
+    if (dbg->plan.kind != PLAN_NONE && thread_id == dbg->plan.thread)
+        plan_cancel(dbg);
+    remove_thread(dbg, thread_id);
 }
 
 static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)
@@ -396,9 +309,7 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
             add_thread(&dbg, event.dwThreadId, event.u.CreateThread.hThread);
             break;
         case EXIT_THREAD_DEBUG_EVENT:
-            if (dbg.stepping && event.dwThreadId == dbg.step_thread)
-                end_step(&dbg);
-            remove_thread(&dbg, event.dwThreadId);
+            on_thread_exit(&dbg, event.dwThreadId);
             break;
         case LOAD_DLL_DEBUG_EVENT:
             symbols_add_module(dbg.process, event.u.LoadDll.hFile,
