@@ -26,6 +26,7 @@ typedef struct {
 
 static Symbol *symbols;     /* functions, sorted by address */
 static size_t symbol_count, symbol_capacity;
+static int program_bits;    /* 32 or 64 */
 
 typedef union {
     SYMBOL_INFO info;
@@ -52,6 +53,16 @@ static Symbol *new_symbol(void)
         symbol_capacity = capacity;
     }
     return &symbols[symbol_count];
+}
+
+/* 32-bit symbols: "_main", or "_Sleep@4" and "@fast@8" for other calls. */
+static void undecorate(char *name)
+{
+    char *suffix = strrchr(name, '@');
+    if (suffix && suffix != name && suffix[1] >= '0' && suffix[1] <= '9')
+        *suffix = '\0';
+    if (name[0] == '_' || name[0] == '@')
+        memmove(name, name + 1, strlen(name));
 }
 
 static void add_symbol_table(const PeFile *pe, DWORD64 base, int is_program)
@@ -84,6 +95,8 @@ static void add_symbol_table(const PeFile *pe, DWORD64 base, int is_program)
             memcpy(symbol->name, pe->strings + offset, length);
             symbol->name[length] = '\0';
         }
+        if (pe->bits == 32)
+            undecorate(symbol->name);
         symbol->start = base + section.VirtualAddress + raw.Value;
         symbol->end = base + section.VirtualAddress + section.Misc.VirtualSize;
         symbol->module = base;
@@ -146,8 +159,15 @@ static DWORD module_size(HANDLE process, DWORD64 base)
     return nt.OptionalHeader.SizeOfImage;
 }
 
-void symbols_init(HANDLE process)
+int symbols_starts_function(DWORD64 address)
 {
+    const Symbol *symbol = symbol_containing(address);
+    return symbol && symbol->start == address;
+}
+
+void symbols_init(HANDLE process, int bits)
+{
+    program_bits = bits;
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
     SymInitialize(process, NULL, FALSE);
 }
@@ -165,14 +185,18 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
     if (length == 0 || length >= sizeof path)
         return;
     const char *name = strncmp(path, "\\\\?\\", 4) == 0 ? path + 4 : path;
-    SymLoadModuleEx(process, file, name, NULL, base, module_size(process, base), NULL, 0);
-    if (is_program)
-        source_set_program(name);
-
     unsigned char *data = read_whole_file(file, &size);
-    if (data && pe_open(&pe, data, size)) {
-        add_symbol_table(&pe, base, is_program);
-        lines_add(&pe, base);
+    int readable = data && pe_open(&pe, data, size);
+
+    /* a 32-bit program also carries some 64-bit DLLs of Windows: not its code */
+    if (!(readable && program_bits == 32 && pe.bits == 64)) {
+        SymLoadModuleEx(process, file, name, NULL, base, module_size(process, base), NULL, 0);
+        if (is_program)
+            source_set_program(name);
+        if (readable) {
+            add_symbol_table(&pe, base, is_program);
+            lines_add(&pe, base);
+        }
     }
     free(data);
 }
@@ -256,10 +280,11 @@ void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size)
     IMAGEHLP_MODULE64 module = { .SizeOfStruct = sizeof module };
     int known_module = SymGetModuleInfo64(process, address, &module);
     const char *module_name = known_module ? module.ModuleName : "?";
+    int digits = program_bits / 4;
 
     const Symbol *own = symbol_containing(address);
     if (own) {
-        snprintf(text, size, "0x%016llx %s+0x%llx [%s]", (unsigned long long)address,
+        snprintf(text, size, "0x%0*llx %s+0x%llx [%s]", digits, (unsigned long long)address,
                  own->name, (unsigned long long)(address - own->start), module_name);
         return;
     }
@@ -271,11 +296,11 @@ void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size)
     /* with few symbols, DbgHelp may answer with one that starts after us */
     if (SymFromAddr(process, address, &offset, &found.info) &&
         found.info.Address <= address)
-        snprintf(text, size, "0x%016llx %s+0x%llx [%s]", (unsigned long long)address,
+        snprintf(text, size, "0x%0*llx %s+0x%llx [%s]", digits, (unsigned long long)address,
                  found.info.Name, (unsigned long long)offset, module_name);
     else if (known_module)
-        snprintf(text, size, "0x%016llx %s+0x%llx", (unsigned long long)address,
+        snprintf(text, size, "0x%0*llx %s+0x%llx", digits, (unsigned long long)address,
                  module_name, (unsigned long long)(address - module.BaseOfImage));
     else
-        snprintf(text, size, "0x%016llx", (unsigned long long)address);
+        snprintf(text, size, "0x%0*llx", digits, (unsigned long long)address);
 }

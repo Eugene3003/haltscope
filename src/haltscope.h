@@ -7,6 +7,10 @@
 
 #define MAX_BREAKPOINTS 64
 
+/* what 32-bit code raises instead of the usual breakpoint and single step */
+#define WOW64_BREAKPOINT 0x4000001Fu
+#define WOW64_SINGLE_STEP 0x4000001Eu
+
 typedef struct {
     DWORD id;
     HANDLE handle;
@@ -57,6 +61,7 @@ typedef struct {
 
 typedef struct {
     HANDLE process;
+    int bits;                   /* 32 or 64: what the program was built for */
 
     Thread *threads;
     size_t thread_count;
@@ -199,11 +204,12 @@ int source_read_line(const char *path, int number, char *text, size_t size);
 int source_list(const char *path, int first, int last, int current);
 
 /* symbols.c */
-void symbols_init(HANDLE process);
+void symbols_init(HANDLE process, int bits);
 void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_program);
 void symbols_remove_module(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
+int symbols_starts_function(DWORD64 address);
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
 void symbols_close(HANDLE process);
 

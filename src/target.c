@@ -66,19 +66,40 @@ void resume_threads(Debugger *dbg)
 
 /* ---- registers -------------------------------------------------------- */
 
-static int get_context(Debugger *dbg, DWORD thread_id, CONTEXT *context)
+/* A 32-bit program on 64-bit Windows has its registers behind other calls. */
+static int get_context32(const Thread *thread, WOW64_CONTEXT *context)
 {
-    Thread *thread = find_thread(dbg, thread_id);
-    if (!thread)
-        return 0;
+    context->ContextFlags = WOW64_CONTEXT_FULL;
+    return Wow64GetThreadContext(thread->handle, context) != 0;
+}
+
+static int get_context(const Thread *thread, CONTEXT *context)
+{
     context->ContextFlags = CONTEXT_FULL;
     return GetThreadContext(thread->handle, context) != 0;
 }
 
 int registers_read(Debugger *dbg, DWORD thread_id, Registers *out)
 {
+    const Thread *thread = find_thread(dbg, thread_id);
+    if (!thread)
+        return 0;
+
+    if (dbg->bits == 32) {
+        WOW64_CONTEXT c = {0};
+        if (!get_context32(thread, &c))
+            return 0;
+        const DWORD general[8] = {
+            c.Eax, c.Ecx, c.Edx, c.Ebx, c.Esp, c.Ebp, c.Esi, c.Edi,
+        };
+        *out = (Registers){ .ip = c.Eip, .flags = c.EFlags };
+        for (int i = 0; i < 8; i++)
+            out->general[i] = general[i];
+        return 1;
+    }
+
     CONTEXT c = {0};
-    if (!get_context(dbg, thread_id, &c))
+    if (!get_context(thread, &c))
         return 0;
 
     /* the order the CPU numbers them in */
@@ -95,8 +116,26 @@ int registers_read(Debugger *dbg, DWORD thread_id, Registers *out)
 
 int registers_write(Debugger *dbg, DWORD thread_id, const Registers *in)
 {
+    const Thread *thread = find_thread(dbg, thread_id);
+    if (!thread)
+        return 0;
+
+    if (dbg->bits == 32) {
+        WOW64_CONTEXT c = {0};
+        if (!get_context32(thread, &c))
+            return 0;
+        DWORD *const general[8] = {
+            &c.Eax, &c.Ecx, &c.Edx, &c.Ebx, &c.Esp, &c.Ebp, &c.Esi, &c.Edi,
+        };
+        for (int i = 0; i < 8; i++)
+            *general[i] = (DWORD)in->general[i];
+        c.Eip = (DWORD)in->ip;
+        c.EFlags = (DWORD)in->flags;
+        return Wow64SetThreadContext(thread->handle, &c) != 0;
+    }
+
     CONTEXT c = {0};
-    if (!get_context(dbg, thread_id, &c))
+    if (!get_context(thread, &c))
         return 0;
 
     DWORD64 *const general[16] = {
@@ -107,7 +146,7 @@ int registers_write(Debugger *dbg, DWORD thread_id, const Registers *in)
         *general[i] = in->general[i];
     c.Rip = in->ip;
     c.EFlags = (DWORD)in->flags;
-    return SetThreadContext(find_thread(dbg, thread_id)->handle, &c) != 0;
+    return SetThreadContext(thread->handle, &c) != 0;
 }
 
 void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address)
@@ -143,29 +182,83 @@ int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, siz
 
 /* ---- call stack ------------------------------------------------------- */
 
+/*
+ * On 32-bit x86 the walk follows the chain of saved ebp values. At the very
+ * start or end of a function that chain does not include the function yet, so
+ * its caller would be skipped. The return address is on the stack: add it.
+ */
+static int add_skipped_caller(Debugger *dbg, DWORD64 ip, DWORD64 sp,
+                              DWORD64 *addresses, int count, int max)
+{
+    unsigned char code[3];              /* one byte before ip, two from it */
+    DWORD64 where, caller = 0;
+
+    if (count < 1 || max < 2 ||
+        !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)(ip - 1),
+                           code, sizeof code, NULL))
+        return count;
+    breakpoint_mask(dbg, ip - 1, code, sizeof code);
+
+    if (code[1] == 0x55 || code[1] == 0xC3 || code[1] == 0xC2 ||   /* push ebp, ret */
+        symbols_starts_function(ip))
+        where = sp;
+    else if (code[0] == 0x55 &&                                    /* mov ebp, esp */
+             ((code[1] == 0x89 && code[2] == 0xE5) || (code[1] == 0x8B && code[2] == 0xEC)))
+        where = sp + 4;
+    else
+        return count;
+
+    if (!ReadProcessMemory(dbg->process, (const void *)(uintptr_t)where,
+                           &caller, 4, NULL) || !caller)
+        return count;
+    if (count > 1 && addresses[1] == caller)
+        return count;
+    if (count == max)
+        count--;                        /* make room: drop the oldest */
+    memmove(addresses + 2, addresses + 1, (size_t)(count - 1) * sizeof *addresses);
+    addresses[1] = caller;
+    return count + 1;
+}
+
 /* The chain of callers, newest first: addresses[0] is where the thread is. */
 int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max)
 {
-    CONTEXT context = {0};
-    Thread *thread = find_thread(dbg, thread_id);
+    const Thread *thread = find_thread(dbg, thread_id);
+    union {
+        CONTEXT wide;
+        WOW64_CONTEXT narrow;
+    } context = {0};
+    STACKFRAME64 frame = {0};
+    DWORD machine;
     int count = 0;
 
-    if (!thread || !get_context(dbg, thread_id, &context))
+    if (!thread)
         return 0;
+    if (dbg->bits == 32) {
+        if (!get_context32(thread, &context.narrow))
+            return 0;
+        machine = IMAGE_FILE_MACHINE_I386;
+        frame.AddrPC.Offset = context.narrow.Eip;
+        frame.AddrFrame.Offset = context.narrow.Ebp;
+        frame.AddrStack.Offset = context.narrow.Esp;
+    } else {
+        if (!get_context(thread, &context.wide))
+            return 0;
+        machine = IMAGE_FILE_MACHINE_AMD64;
+        frame.AddrPC.Offset = context.wide.Rip;
+        frame.AddrFrame.Offset = context.wide.Rbp;
+        frame.AddrStack.Offset = context.wide.Rsp;
+    }
+    frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
 
-    STACKFRAME64 frame = {0};
-    frame.AddrPC.Offset = context.Rip;
-    frame.AddrPC.Mode = AddrModeFlat;
-    frame.AddrFrame.Offset = context.Rbp;
-    frame.AddrFrame.Mode = AddrModeFlat;
-    frame.AddrStack.Offset = context.Rsp;
-    frame.AddrStack.Mode = AddrModeFlat;
-
+    DWORD64 ip = frame.AddrPC.Offset, sp = frame.AddrStack.Offset;
     while (count < max &&
-           StackWalk64(IMAGE_FILE_MACHINE_AMD64, dbg->process, thread->handle,
-                       &frame, &context, NULL, SymFunctionTableAccess64,
-                       SymGetModuleBase64, NULL) &&
+           StackWalk64(machine, dbg->process, thread->handle, &frame, &context, NULL,
+                       SymFunctionTableAccess64, SymGetModuleBase64, NULL) &&
            frame.AddrPC.Offset != 0)
         addresses[count++] = frame.AddrPC.Offset;
+
+    if (dbg->bits == 32)
+        count = add_skipped_caller(dbg, ip, sp, addresses, count, max);
     return count;
 }

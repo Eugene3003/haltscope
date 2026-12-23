@@ -232,7 +232,8 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
     DWORD thread_id = event->dwThreadId;
     char where[512];
 
-    if (record->ExceptionCode == EXCEPTION_SINGLE_STEP) {
+    DWORD code = record->ExceptionCode;
+    if (code == EXCEPTION_SINGLE_STEP || code == WOW64_SINGLE_STEP) {
         if (dbg->stepping && thread_id == dbg->step_thread) {
             int report = dbg->report_step;
             step_end(dbg);
@@ -244,14 +245,20 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         return DBG_CONTINUE;
     }
 
-    if (record->ExceptionCode == EXCEPTION_BREAKPOINT) {
+    if (code == EXCEPTION_BREAKPOINT || code == WOW64_BREAKPOINT) {
+        /*
+         * A 32-bit program starts with a 64-bit breakpoint, before its own
+         * DLLs are loaded. The one of its own side comes later: wait for it.
+         */
+        if (code == EXCEPTION_BREAKPOINT && dbg->bits == 32 && !dbg->started &&
+            thread_id != dbg->breakin_thread)
+            return DBG_CONTINUE;
         on_breakpoint(dbg, thread_id, address);
         return DBG_CONTINUE;
     }
 
     /* Ctrl+C is for haltscope, which pauses: the program does not see it */
-    if (record->ExceptionCode == DBG_CONTROL_C ||
-        record->ExceptionCode == DBG_CONTROL_BREAK)
+    if (code == DBG_CONTROL_C || code == DBG_CONTROL_BREAK)
         return DBG_CONTINUE;
 
     /* the instruction we were stepping raised something */
@@ -298,16 +305,10 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
     DuplicateHandle(GetCurrentProcess(), dbg->process, GetCurrentProcess(),
                     &dbg->keep_process, 0, FALSE, DUPLICATE_SAME_ACCESS);
 
-    if (IsWow64Process(dbg->process, &is_32_bit) && is_32_bit) {
-        fprintf(stderr, "haltscope: this is a 32-bit program; "
-                        "only 64-bit programs are supported\n");
-        dbg->quit = dbg->failed = 1;
-        dbg->detach = dbg->attached;
-    } else {
-        symbols_init(dbg->process);
-        symbols_add_module(dbg->process, info->hFile,
-                           (DWORD64)(uintptr_t)info->lpBaseOfImage, 1);
-    }
+    dbg->bits = IsWow64Process(dbg->process, &is_32_bit) && is_32_bit ? 32 : 64;
+    symbols_init(dbg->process, dbg->bits);
+    symbols_add_module(dbg->process, info->hFile,
+                       (DWORD64)(uintptr_t)info->lpBaseOfImage, 1);
     if (info->hFile)
         CloseHandle(info->hFile);
 }

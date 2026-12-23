@@ -1,6 +1,6 @@
 # haltscope
 
-A small debugger for 64-bit Windows programs, written in C.
+A small debugger for Windows programs, written in C. It runs on 64-bit Windows and debugs both 64-bit and 32-bit programs.
 
 Run a program under haltscope to see why it crashed, or stop it at a function and look inside.
 
@@ -53,7 +53,7 @@ Commands at the `(hs)` prompt:
 | `q` | end the program and quit (an attached one is let go instead) |
 | `h` | show help |
 
-`<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`).
+`<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`, or `$esp` in a 32-bit program).
 
 Where there is no line information, `s` and `n` step one instruction.
 
@@ -75,7 +75,6 @@ A program that writes through a NULL pointer:
 
 ## Limits
 
-- 64-bit programs only
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - C++ names from g++ are shown mangled
 - Does not follow child processes

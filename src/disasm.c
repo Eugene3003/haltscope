@@ -10,18 +10,18 @@
 #define MAX_INSTRUCTION 15      /* the longest x86 instruction, in bytes */
 #define STRING_PREVIEW 40
 
-static csh engine;
-static int engine_ready;
-
-static int open_engine(void)
+/* The disassembler for 32 or 64-bit code, or 0 if it cannot be had. */
+static csh engine_for(int bits)
 {
-    if (engine_ready)
-        return 1;
-    if (cs_open(CS_ARCH_X86, CS_MODE_64, &engine) != CS_ERR_OK)
-        return 0;
-    cs_option(engine, CS_OPT_DETAIL, CS_OPT_ON);    /* operands, groups */
-    engine_ready = 1;
-    return 1;
+    static csh engines[2];
+    csh *engine = &engines[bits == 64];
+
+    if (!*engine) {
+        if (cs_open(CS_ARCH_X86, bits == 64 ? CS_MODE_64 : CS_MODE_32, engine) != CS_ERR_OK)
+            return 0;
+        cs_option(*engine, CS_OPT_DETAIL, CS_OPT_ON);    /* operands, groups */
+    }
+    return *engine;
 }
 
 /* The program's own bytes, even where we have planted an int3. */
@@ -88,8 +88,9 @@ int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out)
     const uint8_t *code = bytes;
     uint64_t at = address;
     size_t size = read_code(dbg, address, bytes);
+    csh engine = engine_for(dbg->bits);
 
-    if (!size || !open_engine())
+    if (!size || !engine)
         return 0;
     cs_insn *insn = cs_malloc(engine);
     if (!insn)
@@ -109,22 +110,33 @@ int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out)
     snprintf(out->text, sizeof out->text, "%s%s%s", insn->mnemonic,
              insn->op_str[0] ? " " : "", insn->op_str);
 
-    const cs_x86 *x86 = &insn->detail->x86;
     int branch = out->is_call || is_jump;
+    const cs_x86 *x86 = &insn->detail->x86;
     for (int i = 0; i < x86->op_count; i++) {
         const cs_x86_op *op = &x86->operands[i];
-        if (branch && op->type == X86_OP_IMM) {
-            annotate(dbg, (DWORD64)op->imm, 1, out->text, sizeof out->text);
-        } else if (op->type == X86_OP_MEM && op->mem.base == X86_REG_RIP) {
-            DWORD64 target = address + insn->size + (DWORD64)op->mem.disp;
-            DWORD64 pointer;
-            /* "call [rip+x]" goes through a pointer: name where it leads */
-            if (!branch)
-                annotate(dbg, target, 0, out->text, sizeof out->text);
-            else if (ReadProcessMemory(dbg->process, (const void *)(uintptr_t)target,
-                                       &pointer, sizeof pointer, NULL))
-                annotate(dbg, pointer, 1, out->text, sizeof out->text);
+        DWORD64 target, pointer = 0;
+
+        if (op->type == X86_OP_IMM) {
+            /* 32-bit code also pushes and loads addresses as plain numbers */
+            if (branch || (dbg->bits == 32 && op->imm > 0xFFFF))
+                annotate(dbg, (DWORD64)op->imm, branch, out->text, sizeof out->text);
+            continue;
         }
+        if (op->type != X86_OP_MEM)
+            continue;
+        if (op->mem.base == X86_REG_RIP)
+            target = address + insn->size + (DWORD64)op->mem.disp;
+        else if (dbg->bits == 32 && op->mem.base == X86_REG_INVALID &&
+                 op->mem.index == X86_REG_INVALID)
+            target = (DWORD)op->mem.disp;
+        else
+            continue;
+        /* "call [x]" goes through a pointer: name where it leads */
+        if (!branch)
+            annotate(dbg, target, 0, out->text, sizeof out->text);
+        else if (ReadProcessMemory(dbg->process, (const void *)(uintptr_t)target,
+                                   &pointer, (SIZE_T)dbg->bits / 8, NULL))
+            annotate(dbg, pointer, 1, out->text, sizeof out->text);
     }
     cs_free(insn, 1);
     return 1;
@@ -145,10 +157,10 @@ void disasm_print(Debugger *dbg, DWORD64 address, int count)
             return;
         }
         symbols_name(dbg->process, address, name, sizeof name);
-        printf("%c%s 0x%016llx  %-22s %s\n",
+        printf("%c%s 0x%0*llx  %-22s %s\n",
                breakpoint_at(dbg, address) ? '*' : ' ',
                known && registers.ip == address ? "->" : "  ",
-               (unsigned long long)address, name, insn.text);
+               dbg->bits / 4, (unsigned long long)address, name, insn.text);
         address += (DWORD64)insn.length;
     }
 }

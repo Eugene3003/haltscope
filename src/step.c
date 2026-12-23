@@ -151,7 +151,8 @@ int plan_is_back(Debugger *dbg, DWORD thread_id)
 static int run_back(Debugger *dbg, DWORD thread_id, const Registers *registers)
 {
     Instruction instruction;
-    DWORD64 caller;
+    DWORD64 caller = 0;
+    DWORD size = (DWORD)dbg->bits / 8;          /* of a return address */
 
     /* a jump stub, as used to reach other modules: see where it leads */
     if (disasm_at(dbg, registers->ip, &instruction) && instruction.is_jump) {
@@ -161,10 +162,10 @@ static int run_back(Debugger *dbg, DWORD thread_id, const Registers *registers)
     }
     if (!ReadProcessMemory(dbg->process,
                            (const void *)(uintptr_t)registers->general[REG_SP],
-                           &caller, sizeof caller, NULL) ||
+                           &caller, size, NULL) ||
         !breakpoint_add_temporary(dbg, caller))
         return 1;
-    dbg->plan.return_stack = registers->general[REG_SP] + sizeof caller;
+    dbg->plan.return_stack = registers->general[REG_SP] + size;
     step_prepare(dbg, thread_id, 0);
     return 0;
 }
@@ -189,9 +190,10 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
     case PLAN_OVER_INSTRUCTION:
         return 1;
     case PLAN_FINISH:
-        printf("returned: rax = 0x%llx (%lld)\n",
+        printf("returned: %s = 0x%llx (%lld)\n", dbg->bits == 64 ? "rax" : "eax",
                (unsigned long long)registers.general[REG_AX],
-               (long long)registers.general[REG_AX]);
+               dbg->bits == 64 ? (long long)registers.general[REG_AX]
+                               : (long long)(int)registers.general[REG_AX]);
         return 1;
     case PLAN_LINE:
     case PLAN_OVER_LINE:

@@ -88,13 +88,13 @@ static void drain_events(Debugger *dbg, DEBUG_EVENT *event, DWORD status)
             DWORD64 address = (DWORD64)(uintptr_t)record->ExceptionAddress;
             DWORD code = record->ExceptionCode;
 
-            if (code == EXCEPTION_BREAKPOINT) {
+            if (code == EXCEPTION_BREAKPOINT || code == WOW64_BREAKPOINT) {
                 if (breakpoint_is_gone(dbg, address))
                     set_instruction_pointer(dbg, event->dwThreadId, address);
                 else if (address != in_ntdll("DbgBreakPoint"))
                     status = DBG_EXCEPTION_NOT_HANDLED;     /* the program's own */
-            } else if (code != EXCEPTION_SINGLE_STEP && code != DBG_CONTROL_C &&
-                       code != DBG_CONTROL_BREAK) {
+            } else if (code != EXCEPTION_SINGLE_STEP && code != WOW64_SINGLE_STEP &&
+                       code != DBG_CONTROL_C && code != DBG_CONTROL_BREAK) {
                 status = DBG_EXCEPTION_NOT_HANDLED;
             }
         }

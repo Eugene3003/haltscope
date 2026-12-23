@@ -21,7 +21,7 @@ static const char HELP[] =
     "  si, ni         step one instruction: into calls (si) or over them (ni)\n"
     "  finish         run until this function returns\n"
     "  r              show registers\n"
-    "  x <where> [n]  show n bytes of memory (64 if omitted); <where> may be $rsp\n"
+    "  x <where> [n]  show n bytes of memory (64 if omitted), for example x $rsp\n"
     "  u [where] [n]  show n instructions of assembly, from here if omitted\n"
     "  l [where]      show source lines around here or <where>\n"
     "  bt             show the call stack\n"
@@ -45,18 +45,22 @@ static int parse_number(const char *text, DWORD64 *value)
 }
 
 /* The register called name, inside a set read from a thread. */
-static DWORD64 *register_slot(Registers *registers, const char *name)
+static DWORD64 *register_slot(Registers *registers, const char *name, int bits)
 {
-    static const char *const names[16] = {
+    static const char *const wide[16] = {
         "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
         "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
     };
+    static const char *const narrow[8] = {
+        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+    };
+    const char *const *names = bits == 64 ? wide : narrow;
 
-    if (strcmp(name, "rip") == 0)
+    if (strcmp(name, bits == 64 ? "rip" : "eip") == 0)
         return &registers->ip;
     if (strcmp(name, "efl") == 0)
         return &registers->flags;
-    for (int i = 0; i < 16; i++)
+    for (int i = 0; i < (bits == 64 ? 16 : 8); i++)
         if (strcmp(name, names[i]) == 0)
             return &registers->general[i];
     return NULL;
@@ -68,7 +72,7 @@ static int register_value(Debugger *dbg, const char *name, DWORD64 *value)
     if (!registers_read(dbg, dbg->current_thread, &registers))
         return 0;
 
-    const DWORD64 *slot = register_slot(&registers, name);
+    const DWORD64 *slot = register_slot(&registers, name, dbg->bits);
     if (slot)
         *value = *slot;
     return slot != NULL;
@@ -168,21 +172,27 @@ void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp)
 
 void print_registers(Debugger *dbg)
 {
-    static const char *const order[] = {
+    static const char *const wide[] = {
         "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rip", "rsp", "rbp",
         "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
     };
+    static const char *const narrow[] = {
+        "eax", "ebx", "ecx", "edx", "esi", "edi", "eip", "esp", "ebp",
+    };
+    const char *const *order = dbg->bits == 64 ? wide : narrow;
+    size_t count = dbg->bits == 64 ? sizeof wide / sizeof *wide : sizeof narrow / sizeof *narrow;
+    int digits = dbg->bits / 4;
     Registers registers;
 
     if (!registers_read(dbg, dbg->current_thread, &registers)) {
         printf("cannot read the registers\n");
         return;
     }
-    for (size_t i = 0; i < sizeof order / sizeof *order; i++)
-        printf("  %-3s %016llx%s", order[i],
-               (unsigned long long)*register_slot(&registers, order[i]),
+    for (size_t i = 0; i < count; i++)
+        printf("  %-3s %0*llx%s", order[i], digits,
+               (unsigned long long)*register_slot(&registers, order[i], dbg->bits),
                i % 3 == 2 ? "\n" : "");
-    printf("  efl %016llx\n", (unsigned long long)registers.flags);
+    printf("  efl %0*llx\n", digits, (unsigned long long)registers.flags);
 }
 
 /* The chain of callers, newest first. */
@@ -217,7 +227,7 @@ static void print_memory(Debugger *dbg, DWORD64 address, size_t count)
         }
         breakpoint_mask(dbg, line, bytes, n);
 
-        printf("0x%016llx ", (unsigned long long)line);
+        printf("0x%0*llx ", dbg->bits / 4, (unsigned long long)line);
         for (size_t i = 0; i < 16; i++) {
             if (i < n)
                 printf("%s %02x", i == 8 ? " " : "", bytes[i]);
@@ -313,7 +323,7 @@ static void set_register(Debugger *dbg, const char *name, const char *text)
     }
     if (!registers_read(dbg, dbg->current_thread, &registers))
         return;
-    slot = register_slot(&registers, name + (*name == '$'));
+    slot = register_slot(&registers, name + (*name == '$'), dbg->bits);
     if (!slot) {
         printf("unknown register: %s\n", name);
     } else if (!parse_value(dbg, text, &value)) {
@@ -356,6 +366,23 @@ static void write_memory(Debugger *dbg, const char *where, const char *byte)
         print_memory(dbg, address, count);
     else
         printf("cannot write memory at 0x%llx\n", (unsigned long long)address);
+}
+
+/* The address given, or where the current thread is if none was. */
+static int address_or_here(Debugger *dbg, const char *where, DWORD64 *address)
+{
+    Registers registers;
+
+    if (where) {
+        if (parse_address(dbg, where, address))
+            return 1;
+        printf("unknown name or address: %s\n", where);
+        return 0;
+    }
+    if (!registers_read(dbg, dbg->current_thread, &registers))
+        return 0;
+    *address = registers.ip;
+    return 1;
 }
 
 /* ---- the prompt ------------------------------------------------------- */
@@ -424,9 +451,9 @@ static void show_memory(Debugger *dbg, const char *where, const char *length)
 static void show_assembly(Debugger *dbg, const char *where, const char *length)
 {
     DWORD64 address, count = 8;
-    if (!parse_address(dbg, where ? where : "$rip", &address)) {
-        printf("unknown name or address: %s\n", where ? where : "$rip");
-    } else if (length && (!parse_number(length, &count) || count == 0 || count > MAX_LISTING)) {
+    if (!address_or_here(dbg, where, &address))
+        return;
+    if (length && (!parse_number(length, &count) || count == 0 || count > MAX_LISTING)) {
         printf("the count must be 1 to %d\n", MAX_LISTING);
     } else {
         disasm_print(dbg, address, (int)count);
@@ -438,10 +465,8 @@ static void show_source(Debugger *dbg, const char *where)
     DWORD64 address;
     SourceLine source;
 
-    if (!parse_address(dbg, where ? where : "$rip", &address)) {
-        printf("unknown name or address: %s\n", where ? where : "$rip");
+    if (!address_or_here(dbg, where, &address))
         return;
-    }
     int found = lines_at(dbg->process, address, &source);
     /* stopped somewhere without source, such as a DLL: show main instead */
     if (!found && !where && symbols_find(dbg->process, "main", &address))
