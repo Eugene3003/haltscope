@@ -11,6 +11,7 @@
 
 #define MAX_DUMP 4096
 #define MAX_FRAMES 64
+#define MAX_LISTING 500
 
 static const char HELP[] =
     "  b <where>      set a breakpoint: name, name+offset or 0x address\n"
@@ -20,6 +21,7 @@ static const char HELP[] =
     "  s              step one instruction\n"
     "  r              show registers\n"
     "  x <where> [n]  show n bytes of memory (64 if omitted); <where> may be $rsp\n"
+    "  u [where] [n]  show n instructions of assembly, from here if omitted\n"
     "  bt             show the call stack\n"
     "  q              end the program and quit\n"
     "  h              show this help\n";
@@ -86,6 +88,19 @@ static int parse_address(Debugger *dbg, const char *text, DWORD64 *address)
 }
 
 /* ---- showing things ---------------------------------------------------- */
+
+/* Where the program is, and the instruction there. */
+void print_location(Debugger *dbg, DWORD64 address)
+{
+    char where[512];
+    Instruction insn;
+
+    symbols_describe(dbg->process, address, where, sizeof where);
+    if (disasm_at(dbg, address, &insn))
+        printf("%s:  %s\n", where, insn.text);
+    else
+        printf("%s\n", where);
+}
 
 void print_registers(Debugger *dbg)
 {
@@ -217,6 +232,18 @@ static void show_memory(Debugger *dbg, const char *where, const char *length)
     }
 }
 
+static void show_assembly(Debugger *dbg, const char *where, const char *length)
+{
+    DWORD64 address, count = 8;
+    if (!parse_address(dbg, where ? where : "$rip", &address)) {
+        printf("unknown name or address: %s\n", where ? where : "$rip");
+    } else if (length && (!parse_number(length, &count) || count == 0 || count > MAX_LISTING)) {
+        printf("the count must be 1 to %d\n", MAX_LISTING);
+    } else {
+        disasm_print(dbg, address, (int)count);
+    }
+}
+
 Action commands_prompt(Debugger *dbg)
 {
     char line[512];
@@ -263,6 +290,8 @@ Action commands_prompt(Debugger *dbg)
             print_stack(dbg);
         } else if (is(command, "x", "mem")) {
             show_memory(dbg, first, second);
+        } else if (is(command, "u", "dis")) {
+            show_assembly(dbg, first, second);
         } else if (is(command, "h", "help")) {
             printf("%s", HELP);
         } else {

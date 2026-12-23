@@ -61,16 +61,29 @@ void breakpoint_lift(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
                      unsigned char *bytes, size_t size);
 
+/* disasm.c */
+typedef struct {
+    DWORD64 address;
+    int length;                 /* in bytes */
+    int is_call;
+    char text[320];             /* "call 0x140001000  <square>" */
+} Instruction;
+
+int disasm_at(Debugger *dbg, DWORD64 address, Instruction *out);
+void disasm_print(Debugger *dbg, DWORD64 address, int count);
+
 /* symbols.c */
 void symbols_load_program(HANDLE process, HANDLE file, DWORD64 base);
 void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base);
 void symbols_remove_module(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
+int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
 void symbols_close(HANDLE process);
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);
+void print_location(Debugger *dbg, DWORD64 address);
 void print_registers(Debugger *dbg);
 void print_stack(Debugger *dbg);
 

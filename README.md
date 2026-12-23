@@ -10,13 +10,16 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Breakpoints:** by function name or address
 - **Stepping:** continue, or run one CPU instruction at a time
 - **Inspection:** registers, memory and call stack whenever the program is stopped
+- **Disassembly:** the instruction at every stop, with function names and strings labelled
 - Shows the program's `OutputDebugString` messages
 
 ## Build
 
-With gcc from [MSYS2](https://www.msys2.org/) (UCRT64):
+You need gcc and Capstone from [MSYS2](https://www.msys2.org/) (UCRT64), with `C:\msys64\ucrt64\bin` on your `PATH`:
 
-    gcc -O2 -o haltscope.exe src/*.c -ldbghelp
+    pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-capstone
+
+Then run `build.bat`. The result is a single `haltscope.exe`.
 
 ## Use
 
@@ -34,6 +37,7 @@ Commands at the `(hs)` prompt:
 | `s` | step one instruction |
 | `r` | show registers |
 | `x <where> [bytes]` | show memory, for example `x $rsp 32` |
+| `u [where] [count]` | disassemble, from the current instruction if omitted |
 | `bt` | show the call stack |
 | `q` | end the program and quit |
 | `h` | show help |
@@ -61,7 +65,7 @@ A program that writes through a NULL pointer:
 - 64-bit programs only
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - C++ names from g++ are shown mangled
-- No disassembly or source line numbers yet
+- No source line numbers yet
 - Cannot attach to a running program, follow child processes or pause a running program (Ctrl+C ends both haltscope and the program)
 
 ## License

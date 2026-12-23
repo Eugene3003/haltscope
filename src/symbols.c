@@ -231,6 +231,36 @@ int symbols_find(HANDLE process, const char *name, DWORD64 *address)
     return 1;
 }
 
+/*
+ * A short name for labels: "main", "main+0x12" or "kernel32!Sleep". Returns 0
+ * if there is no trustworthy one.
+ */
+int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size)
+{
+    const Symbol *own = symbol_containing(address);
+    if (own) {
+        if (address == own->start)
+            snprintf(name, size, "%s", own->name);
+        else
+            snprintf(name, size, "%s+0x%llx", own->name,
+                     (unsigned long long)(address - own->start));
+        return 1;
+    }
+
+    IMAGEHLP_MODULE64 module = { .SizeOfStruct = sizeof module };
+    DbgHelpSymbol found = {0};
+    DWORD64 offset = 0;
+    found.info.SizeOfStruct = sizeof found.info;
+    found.info.MaxNameLen = 255;
+    /* DLL exports say little about code further on, so only exact hits */
+    if (!SymFromAddr(process, address, &offset, &found.info) || offset != 0 ||
+        found.info.Address != address ||
+        !SymGetModuleInfo64(process, address, &module))
+        return 0;
+    snprintf(name, size, "%s!%s", module.ModuleName, found.info.Name);
+    return 1;
+}
+
 /* For example "0x00007ff6a1b21463 main+0x12 [program]" */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size)
 {

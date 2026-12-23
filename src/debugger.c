@@ -189,7 +189,6 @@ static int is_fault(DWORD code)
 
 static void report_crash(Debugger *dbg, const EXCEPTION_RECORD *record)
 {
-    char where[512];
     DWORD code = record->ExceptionCode;
 
     printf("\n*** crash: %s (0x%08lX)", exception_name(code), code);
@@ -200,9 +199,9 @@ static void report_crash(Debugger *dbg, const EXCEPTION_RECORD *record)
                (unsigned long long)record->ExceptionInformation[1]);
     }
 
-    symbols_describe(dbg->process, (DWORD64)(uintptr_t)record->ExceptionAddress,
-                     where, sizeof where);
-    printf("\n    at %s\n\n", where);
+    printf("\n    at ");
+    print_location(dbg, (DWORD64)(uintptr_t)record->ExceptionAddress);
+    printf("\n");
     print_registers(dbg);
     printf("\ncall stack:\n");
     print_stack(dbg);
@@ -210,7 +209,6 @@ static void report_crash(Debugger *dbg, const EXCEPTION_RECORD *record)
 
 static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
 {
-    char where[512];
     Breakpoint *bp = breakpoint_at(dbg, address);
 
     if (bp) {
@@ -222,8 +220,9 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
          */
         if (dbg->lifted && thread_id != dbg->step_thread)
             return;
-        symbols_describe(dbg->process, address, where, sizeof where);
-        printf("breakpoint %d hit: %s\n", (int)(bp - dbg->breakpoints) + 1, where);
+        dbg->current_thread = thread_id;
+        printf("breakpoint %d hit: ", (int)(bp - dbg->breakpoints) + 1);
+        print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     } else if (!dbg->started) {
         /* Windows raises one breakpoint by itself before the program runs */
@@ -236,8 +235,9 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
     } else if (breakpoint_was_deleted(dbg, address)) {
         set_instruction_pointer(dbg, thread_id, address);
     } else {
-        symbols_describe(dbg->process, address, where, sizeof where);
-        printf("the program ran its own int3 at %s\n", where);
+        dbg->current_thread = thread_id;
+        printf("the program ran its own int3 at ");
+        print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     }
 }
@@ -254,8 +254,8 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
             int stop = dbg->stop_after_step;
             end_step(dbg);
             if (stop) {
-                symbols_describe(dbg->process, address, where, sizeof where);
-                printf("%s\n", where);
+                dbg->current_thread = thread_id;
+                print_location(dbg, address);
                 stop_and_prompt(dbg, thread_id);
             }
         }
