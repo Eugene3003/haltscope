@@ -70,8 +70,12 @@ int pe_section(const PeFile *pe, int index, IMAGE_SECTION_HEADER *section)
     return 1;
 }
 
-/* The bytes of a section, such as ".debug_line". NULL if there is none. */
-const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t *size)
+/*
+ * The bytes of a section, such as ".debug_line", and where it is put in memory
+ * relative to the start of the module. NULL if there is none.
+ */
+const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t *size,
+                                     DWORD *rva)
 {
     IMAGE_SECTION_HEADER section;
 
@@ -97,6 +101,8 @@ const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t 
         if (start > pe->size || length > pe->size - start)
             return NULL;
         *size = length;
+        if (rva)
+            *rva = section.VirtualAddress;
         return pe->data + start;
     }
     return NULL;

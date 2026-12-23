@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "haltscope.h"
-#include <dbghelp.h>        /* needs windows.h first, from haltscope.h */
+#include "dwarf.h"
+#include <dbghelp.h>        /* needs windows.h first, from dwarf.h */
 
 typedef struct {
     DWORD64 address;
@@ -23,16 +23,6 @@ typedef struct {
     unsigned char end;      /* first address after a run of code */
 } Row;
 
-typedef struct {
-    const unsigned char *at, *end;
-    int bad;                /* ran past the end: stop trusting this unit */
-} Reader;
-
-typedef struct {
-    const unsigned char *data;
-    size_t size;
-} Section;
-
 #define MAX_MODULES 1024
 
 static Row *rows;
@@ -41,66 +31,6 @@ static char **files;
 static size_t file_count, file_capacity;
 static DWORD64 modules[MAX_MODULES];    /* bases, to search their PDB files */
 static size_t module_count;
-
-/* ---- reading the encoding --------------------------------------------- */
-
-static uint64_t read_bytes(Reader *r, uint64_t count)
-{
-    uint64_t value = 0;
-
-    if (count > (uint64_t)(r->end - r->at)) {
-        r->bad = 1;
-        r->at = r->end;
-        return 0;
-    }
-    for (uint64_t i = 0; i < count && i < 8; i++)
-        value |= (uint64_t)r->at[i] << (8 * i);
-    r->at += count;
-    return value;
-}
-
-/* DWARF's variable length numbers: 7 bits per byte, top bit means "more" */
-static uint64_t read_leb(Reader *r, int is_signed)
-{
-    uint64_t value = 0;
-    int shift = 0;
-
-    while (r->at < r->end) {
-        unsigned char byte = *r->at++;
-        if (shift < 64)
-            value |= (uint64_t)(byte & 0x7F) << shift;
-        shift += 7;
-        if (!(byte & 0x80)) {
-            if (is_signed && shift < 64 && (byte & 0x40))
-                value |= ~(uint64_t)0 << shift;
-            return value;
-        }
-    }
-    r->bad = 1;
-    return 0;
-}
-
-static const char *read_text(Reader *r)
-{
-    const unsigned char *start = r->at;
-    const unsigned char *zero = memchr(start, 0, (size_t)(r->end - start));
-
-    if (!zero) {
-        r->bad = 1;
-        r->at = r->end;
-        return "";
-    }
-    r->at = zero + 1;
-    return (const char *)start;
-}
-
-static const char *text_in(Section section, uint64_t offset)
-{
-    if (!section.data || offset >= section.size ||
-        !memchr(section.data + offset, 0, section.size - offset))
-        return "";
-    return (const char *)section.data + offset;
-}
 
 /* ---- the table -------------------------------------------------------- */
 
@@ -369,11 +299,11 @@ void lines_add(const PeFile *pe, DWORD64 base)
     if (module_count < MAX_MODULES)
         modules[module_count++] = base;
 
-    line.data = pe_find_section(pe, ".debug_line", &line.size);
+    line.data = pe_find_section(pe, ".debug_line", &line.size, NULL);
     if (!line.data)
         return;
-    strings.data = pe_find_section(pe, ".debug_str", &strings.size);
-    line_strings.data = pe_find_section(pe, ".debug_line_str", &line_strings.size);
+    strings.data = pe_find_section(pe, ".debug_str", &strings.size, NULL);
+    line_strings.data = pe_find_section(pe, ".debug_line_str", &line_strings.size, NULL);
     if (!file_count)
         keep_file("?");                         /* index 0 */
 
@@ -451,6 +381,42 @@ int lines_at(HANDLE process, DWORD64 address, SourceLine *out)
     out->line = (int)found.LineNumber;
     out->is_start = offset == 0;
     return 1;
+}
+
+/*
+ * Where a function's own code begins: the first line after the one that starts
+ * at its first address. The instructions before it set up the stack frame, and
+ * until they have run, the arguments are not where the debug information says.
+ * 0 if that cannot be told.
+ */
+DWORD64 lines_body(HANDLE process, DWORD64 start, DWORD64 limit)
+{
+    SourceLine first;
+    size_t low = 0, high = row_count;
+
+    if (!lines_at(process, start, &first) || !first.is_start)
+        return 0;
+    while (low < high) {                        /* first row after the start */
+        size_t middle = low + (high - low) / 2;
+        if (rows[middle].address <= start)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    if (low && rows[low - 1].address == start) {    /* a row of a DWARF table */
+        if (low < row_count && !rows[low].end && rows[low].address < limit)
+            return rows[low].address;
+        return 0;
+    }
+
+    IMAGEHLP_LINE64 line = { .SizeOfStruct = sizeof line };     /* from a PDB */
+    DWORD offset = 0;
+    if (!SymGetLineFromAddr64(process, start, &offset, &line))
+        return 0;
+    for (int i = 0; i < 8 && SymGetLineNext64(process, &line); i++)
+        if (line.Address > start)
+            return line.Address < limit ? line.Address : 0;
+    return 0;
 }
 
 /* Is "wanted" the end of "path"? Case and the kind of slash do not matter. */

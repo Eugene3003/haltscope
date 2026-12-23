@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "haltscope.h"
+#include "vars.h"
 
 #define MAX_DUMP 4096
 #define MAX_FRAMES 64
@@ -26,7 +26,9 @@ static const char HELP[] =
     "  bt             show the call stack\n"
     "  t [number]     list the threads, or look at another one\n"
     "  w <where> <b>  write hex bytes into memory\n"
-    "  set <reg> <v>  change a register\n"
+    "  p <expression> show a variable or an expression, for example p list->next\n"
+    "  locals [frame] show the arguments and local variables\n"
+    "  set <x> <v>    change a variable or a register, for example set count 10\n"
     "  detach         let the program run on without haltscope\n"
     "  q              end the program and quit (an attached one is let go)\n"
     "  h              show this help\n"
@@ -285,29 +287,210 @@ static int parse_value(Debugger *dbg, const char *text, DWORD64 *value)
     return parse_address(dbg, text, value);
 }
 
-static void set_register(Debugger *dbg, const char *name, const char *text)
-{
-    Registers registers;
-    DWORD64 value, *slot;
+/* ---- variables --------------------------------------------------------- */
 
-    if (!name || !text) {
-        say("usage: set <register> <value>\n");
+/* Where variables are looked for: says so when that is not where we are. */
+static int open_context(Debugger *dbg, int level, Context *context)
+{
+    if (!context_open(dbg, dbg->current_thread, level, context))
+        return 0;
+    if (level < 0 && context->level > 0) {
+        Die function = context->function;
+        die_complete(context->module, &function);
+        say("(in %s, frame #%d)\n", function.name ? function.name : "a caller",
+            context->level);
+    }
+    return 1;
+}
+
+static void show_expression(Debugger *dbg, const char *text)
+{
+    char error[512], shown[2048];
+    Context context;
+    Value value;
+
+    if (!*text) {
+        say("usage: p <expression>, for example p list->value\n");
+        return;
+    }
+    Expr *expr = expr_parse(text, error, sizeof error);
+    if (!expr) {
+        say("%s\n", error);
+        return;
+    }
+    if (!open_context(dbg, -1, &context)) {
+        say("cannot read the registers\n");
+    } else if (!expr_evaluate(&context, expr, &value, error, sizeof error)) {
+        say("%s\n", error);
+    } else {
+        value_format(&context, &value, shown, sizeof shown);
+        say("%s = %s\n", text, shown);
+    }
+    expr_free(expr);
+}
+
+static void show_variable(Context *context, const Variable *variable, int hidden)
+{
+    char shown[2048];
+    const char *why = "";
+    Value value;
+
+    if (variable_value(context, context->module, &variable->die, &value, &why)) {
+        value_format(context, &value, shown, sizeof shown);
+        say("  %s = %s%s\n", variable->die.name, shown,
+            hidden ? "   (hidden by an inner one)" : "");
+    } else {
+        say("  %s: %s\n", variable->die.name, why);
+    }
+}
+
+/* "locals", or "locals 2" for those of a caller. */
+static void show_locals(Debugger *dbg, const char *which)
+{
+    static Variable list[MAX_VARIABLES];
+    DWORD64 wanted = 0;
+    Context context;
+
+    if (which && (!parse_number(which, &wanted) || wanted >= MAX_STACK)) {
+        say("usage: locals [number of a frame, as bt shows it]\n");
+        return;
+    }
+    if (!open_context(dbg, which ? (int)wanted : -1, &context)) {
+        say("there is no frame %s (bt lists them)\n", which ? which : "0");
+        return;
+    }
+    if (!context.module) {
+        say("nothing is known about variables there (build with gcc -g -O0)\n");
+        return;
+    }
+    int count = variables_list(&context, list, MAX_VARIABLES);
+    if (!count)
+        say("no arguments or local variables\n");
+    for (int arguments = 1; arguments >= 0; arguments--) {
+        int shown = 0;
+        for (int i = 0; i < count; i++) {
+            if (list[i].is_argument != arguments)
+                continue;
+            if (!shown++)
+                say("%s:\n", arguments ? "arguments" : "locals");
+            int hidden = 0;
+            for (int j = 0; j < count && !hidden; j++)
+                hidden = list[j].depth > list[i].depth &&
+                         strcmp(list[j].die.name, list[i].die.name) == 0;
+            show_variable(&context, &list[i], hidden);
+        }
+    }
+}
+
+/* The "=" of an assignment, not one of ==, != and the like. NULL if none. */
+static char *assignment_sign(char *text)
+{
+    char quote = 0;
+
+    for (char *at = text; *at; at++) {
+        if (quote) {
+            if (*at == '\\' && at[1])
+                at++;
+            else if (*at == quote)
+                quote = 0;
+        } else if (*at == '\'' || *at == '"') {
+            quote = *at;
+        } else if (*at == '=') {
+            if (at[1] == '=')
+                at++;
+            else if (at == text || !strchr("!<>", at[-1]))
+                return at;
+        }
+    }
+    return NULL;
+}
+
+/* A register takes a number, an expression or anything "b" understands. */
+static void set_register(Context *context, const char *name, const char *text)
+{
+    Debugger *dbg = context->dbg;
+    Registers registers;
+    char error[256] = "";
+    uint64_t number = 0;
+    DWORD64 value = 0;
+    Value result;
+
+    Expr *expr = expr_parse(text, error, sizeof error);
+    int ok = expr && expr_evaluate(context, expr, &result, error, sizeof error) &&
+             value_number(context, &result, &number, error, sizeof error);
+    expr_free(expr);
+    if (ok) {
+        value = number;
+    } else if (!parse_value(dbg, text, &value)) {
+        say("unknown value: %s\n", text);
         return;
     }
     if (!registers_read(dbg, dbg->current_thread, &registers))
         return;
-    slot = register_slot(&registers, name + (*name == '$'), dbg->bits);
-    if (!slot) {
-        say("unknown register: %s\n", name);
-    } else if (!parse_value(dbg, text, &value)) {
-        say("unknown value: %s\n", text);
+    DWORD64 *slot = register_slot(&registers, name, dbg->bits);
+    if (dbg->bits == 32)
+        value &= 0xFFFFFFFFu;
+    *slot = value;
+    if (registers_write(dbg, dbg->current_thread, &registers))
+        say("%s = 0x%llx\n", name, (unsigned long long)value);
+    else
+        say("cannot set %s\n", name);
+}
+
+static void set_variable(Context *context, const char *target, const char *text)
+{
+    char error[512] = "", shown[2048];
+    Value to, from;
+    Expr *left = expr_parse(target, error, sizeof error);
+    Expr *right = left ? expr_parse(text, error, sizeof error) : NULL;
+
+    if (left && right &&
+        expr_evaluate(context, left, &to, error, sizeof error) &&
+        expr_evaluate(context, right, &from, error, sizeof error) &&
+        value_write(context, &to, &from, error, sizeof error) &&
+        expr_evaluate(context, left, &to, error, sizeof error)) {
+        value_format(context, &to, shown, sizeof shown);
+        say("%s = %s\n", target, shown);
     } else {
-        *slot = value;
-        if (registers_write(dbg, dbg->current_thread, &registers))
-            say("%s = 0x%llx\n", name + (*name == '$'), (unsigned long long)value);
-        else
-            say("cannot set %s\n", name);
+        say("%s\n", error);
     }
+    expr_free(left);
+    expr_free(right);
+}
+
+/* "set rax 5", "set count 10", "set p->x = y + 1". Changes the text given. */
+static void set_value(Debugger *dbg, char *rest)
+{
+    char *value = assignment_sign(rest);
+    Context context;
+    Registers registers;
+    const char *why;
+    Value found;
+
+    if (!value)
+        value = rest + strcspn(rest, " \t");
+    if (*value)
+        *value++ = '\0';
+    value += strspn(value, " \t");
+    for (size_t n = strlen(rest); n && (rest[n - 1] == ' ' || rest[n - 1] == '\t'); n--)
+        rest[n - 1] = '\0';
+    if (!*rest || !*value) {
+        say("usage: set <variable or register> <value>\n");
+        return;
+    }
+    if (!open_context(dbg, -1, &context) ||
+        !registers_read(dbg, dbg->current_thread, &registers)) {
+        say("cannot read the registers\n");
+        return;
+    }
+    /* "$rax" is the register; so is "rax", unless a variable has that name */
+    const char *name = rest + (*rest == '$');
+    if (register_slot(&registers, name, dbg->bits) &&
+        (*rest == '$' || (!variable_find_local(&context, name, &found, &why) &&
+                           !variable_find_global(&context, name, &found, &why))))
+        set_register(&context, name, value);
+    else
+        set_variable(&context, rest, value);
 }
 
 /* "w <where> 90 90": byte is the first of them, strtok has the rest. */
@@ -386,6 +569,29 @@ static int is_move(const char *command, Action *action)
     return 0;
 }
 
+/*
+ * "b square" means: stop when square has set itself up, so that its arguments
+ * can be seen. "b square+0" is the very first instruction.
+ */
+static DWORD64 skip_prologue(Debugger *dbg, const char *where, DWORD64 address)
+{
+    const char *colon = strrchr(where, ':');
+    if (!(isalpha((unsigned char)*where) || *where == '_') || strchr(where, '+') ||
+        (colon && isdigit((unsigned char)colon[1])) ||
+        symbols_function_start(address) != address)
+        return address;
+
+    DWORD64 body = lines_body(dbg->process, address, symbols_function_end(address));
+    if (!body)
+        return address;
+
+    /* MinGW's main first calls a set-up function: that is not your code yet */
+    Instruction insn;
+    if (disasm_at(dbg, body, &insn) && insn.is_call && strstr(insn.text, "<__main>"))
+        body += (DWORD64)insn.length;
+    return body;
+}
+
 static void set_breakpoint(Debugger *dbg, const char *where)
 {
     DWORD64 address;
@@ -394,6 +600,7 @@ static void set_breakpoint(Debugger *dbg, const char *where)
     } else if (!parse_address(dbg, where, &address)) {
         say("unknown name or address: %s\n", where);
     } else {
+        address = skip_prologue(dbg, where, address);
         int number = breakpoint_add(dbg, address);
         if (number > 0) {
             char text[512];
@@ -460,11 +667,21 @@ Action commands_prompt(Debugger *dbg)
             /* no more commands: let a crashed program finish, otherwise quit */
             return dbg->crashed ? ACTION_CONTINUE : ACTION_QUIT;
 
-        const char *command = strtok(line, " \t\r\n");
-        const char *first = strtok(NULL, " \t\r\n");
-        const char *second = strtok(NULL, " \t\r\n");
-        if (!command)
+        /* the command, and the rest of the line: an expression may have spaces */
+        char *command = line + strspn(line, " \t\r\n");
+        char *rest = command + strcspn(command, " \t\r\n");
+        if (*rest)
+            *rest++ = '\0';
+        rest += strspn(rest, " \t\r\n");
+        for (size_t n = strlen(rest); n && isspace((unsigned char)rest[n - 1]); n--)
+            rest[n - 1] = '\0';
+        if (!*command)
             continue;
+
+        char words[sizeof line];
+        strcpy(words, rest);
+        const char *first = strtok(words, " \t");
+        const char *second = strtok(NULL, " \t");
 
         Action action;
         if (is_move(command, &action)) {
@@ -504,8 +721,12 @@ Action commands_prompt(Debugger *dbg)
             show_threads(dbg, first);
         } else if (is(command, "w", "write")) {
             write_memory(dbg, first, second);
+        } else if (is(command, "p", "print")) {
+            show_expression(dbg, rest);
+        } else if (strcmp(command, "locals") == 0) {
+            show_locals(dbg, first);
         } else if (strcmp(command, "set") == 0) {
-            set_register(dbg, first, second);
+            set_value(dbg, rest);
         } else if (is(command, "h", "help")) {
             say("%s", HELP);
         } else {

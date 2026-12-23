@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define MAX_BREAKPOINTS 64
+#define MAX_STACK 64            /* levels of the call stack we look at */
 
 /* what 32-bit code raises instead of the usual breakpoint and single step */
 #define WOW64_BREAKPOINT 0x4000001Fu
@@ -142,6 +143,7 @@ const char *register_name(int bits, int index);
 DWORD64 *register_slot(Registers *registers, const char *name, int bits);
 void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address);
 int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max);
+int stack_frame(Debugger *dbg, DWORD thread_id, int level, Registers *registers);
 int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, size_t size);
 
 /* step.c: running on from a stop */
@@ -197,7 +199,8 @@ typedef struct {
 
 int pe_open(PeFile *pe, const unsigned char *data, size_t size);
 int pe_section(const PeFile *pe, int index, IMAGE_SECTION_HEADER *section);
-const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t *size);
+const unsigned char *pe_find_section(const PeFile *pe, const char *name, size_t *size,
+                                     DWORD *rva);
 
 /* lines.c: which source line an address belongs to */
 typedef struct {
@@ -212,6 +215,7 @@ void lines_clear(void);
 int lines_at(HANDLE process, DWORD64 address, SourceLine *out);
 int lines_find(HANDLE process, const char *file, int line, DWORD64 *address,
                int *found_line);
+DWORD64 lines_body(HANDLE process, DWORD64 start, DWORD64 limit);   /* 0: unknown */
 
 /* source.c */
 void source_set_program(const char *path);
@@ -229,6 +233,7 @@ DWORD64 symbols_module_size(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
 DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
+DWORD64 symbols_function_end(DWORD64 address);        /* 0: unknown */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
 void symbols_close(HANDLE process);
 

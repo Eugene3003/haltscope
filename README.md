@@ -10,7 +10,8 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Breakpoints:** by function name or address
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
-- **Changing things:** write into memory and set registers
+- **Variables:** arguments and local variables by name, and expressions such as `list->next->value`, in programs built with `gcc -g -O0`
+- **Changing things:** set variables and registers, or write into memory
 - **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
@@ -40,6 +41,8 @@ Commands at the `(hs)` prompt:
 | Command | What it does |
 |---|---|
 | `b <where>` | set a breakpoint |
+| `p <expression>` | show a variable or an expression |
+| `locals [frame]` | show the arguments and local variables, here or in a caller |
 | `bl` | list breakpoints |
 | `d <number>` | delete a breakpoint |
 | `c` | continue |
@@ -53,12 +56,29 @@ Commands at the `(hs)` prompt:
 | `bt` | show the call stack |
 | `t [number]` | list the threads, or look at another one |
 | `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
-| `set <register> <value>` | change a register, for example `set rcx 10` |
+| `set <name> <value>` | change a variable or a register, for example `set count 10` |
 | `detach` | let the program run on without haltscope |
 | `q` | end the program and quit (an attached one is let go instead) |
 | `h` | show help |
 
 `<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`, or `$esp` in a 32-bit program).
+
+`b main` stops after the function's first few instructions, which set up its stack frame, so that its arguments can be read. `b main+0` stops at the very first one.
+
+## Variables
+
+`p` takes C expressions: names, numbers, `.` `->` `[ ]`, `*` `&`, arithmetic, comparisons, `&&` `||`, strings and `$` registers.
+
+    (hs) p list->next->value
+    list->next->value = 2
+    (hs) p grid
+    grid = {{1, 2, 3}, {4, 5, 6}}
+    (hs) p name == "haltscope"
+    name == "haltscope" = 1
+    (hs) set p.x = 100
+    p.x = 100
+
+It looks in the current function first, then at globals. `set` changes a variable, a member or one element of an array; `$rax` always means the register.
 
 Where there is no line information, `s` and `n` step one instruction.
 
@@ -95,6 +115,7 @@ A program that writes through a NULL pointer:
 ## Limits
 
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
+- Variables need gcc's debug information (`-g`); in optimized code many cannot be read, and PDB files are not used for them
 - C++ names from g++ are shown mangled
 - Does not follow child processes
 - The window debugs one program each time it is opened

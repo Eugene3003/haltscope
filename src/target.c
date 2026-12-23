@@ -221,16 +221,21 @@ int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, siz
 
 /* ---- call stack ------------------------------------------------------- */
 
+/* One level of the call stack, with what is needed to find its variables. */
+typedef struct {
+    DWORD64 ip, sp, bp;
+} Frame;
+
 /*
  * On 32-bit x86 the walk follows the chain of saved ebp values. At the very
  * start or end of a function that chain does not include the function yet, so
  * its caller would be skipped. The return address is on the stack: add it.
  */
-static int add_skipped_caller(Debugger *dbg, DWORD64 ip, DWORD64 sp,
-                              DWORD64 *addresses, int count, int max)
+static int add_skipped_caller(Debugger *dbg, const Frame *top, DWORD64 current_bp,
+                              Frame *frames, int count, int max)
 {
     unsigned char code[3];              /* one byte before ip, two from it */
-    DWORD64 where, caller = 0;
+    DWORD64 ip = top->ip, sp = top->sp, where, caller = 0;
 
     if (count < 1 || max < 2 ||
         !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)(ip - 1),
@@ -250,17 +255,18 @@ static int add_skipped_caller(Debugger *dbg, DWORD64 ip, DWORD64 sp,
     if (!ReadProcessMemory(dbg->process, (const void *)(uintptr_t)where,
                            &caller, 4, NULL) || !caller)
         return count;
-    if (count > 1 && addresses[1] == caller)
+    if (count > 1 && frames[1].ip == caller)
         return count;
     if (count == max)
         count--;                        /* make room: drop the oldest */
-    memmove(addresses + 2, addresses + 1, (size_t)(count - 1) * sizeof *addresses);
-    addresses[1] = caller;
+    memmove(frames + 2, frames + 1, (size_t)(count - 1) * sizeof *frames);
+    /* this caller has not been left: its ebp is still in the register */
+    frames[1] = (Frame){ caller, where + 4, current_bp };
     return count + 1;
 }
 
-/* The chain of callers, newest first: addresses[0] is where the thread is. */
-int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max)
+/* The chain of callers, newest first: frames[0] is where the thread is. */
+static int walk_stack(Debugger *dbg, DWORD thread_id, Frame *frames, int max)
 {
     const Thread *thread = find_thread(dbg, thread_id);
     union {
@@ -290,14 +296,62 @@ int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max)
     }
     frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
 
-    DWORD64 ip = frame.AddrPC.Offset, sp = frame.AddrStack.Offset;
-    while (count < max &&
-           StackWalk64(machine, dbg->process, thread->handle, &frame, &context, NULL,
-                       SymFunctionTableAccess64, SymGetModuleBase64, NULL) &&
-           frame.AddrPC.Offset != 0)
-        addresses[count++] = frame.AddrPC.Offset;
+    Frame top = { frame.AddrPC.Offset, frame.AddrStack.Offset, frame.AddrFrame.Offset };
+    while (count < max) {
+        CONTEXT before = context.wide;
+        if (!StackWalk64(machine, dbg->process, thread->handle, &frame, &context, NULL,
+                         SymFunctionTableAccess64, SymGetModuleBase64, NULL) ||
+            frame.AddrPC.Offset == 0)
+            break;
+        Frame *found = &frames[count++];
+        found->ip = frame.AddrPC.Offset;
+        if (dbg->bits == 32) {
+            found->sp = frame.AddrStack.Offset;
+            found->bp = frame.AddrFrame.Offset;
+        } else {
+            /*
+             * The context now holds this level's registers. Compare it first:
+             * in a recursion the level before has the same instruction.
+             */
+            const CONTEXT *mine = context.wide.Rip == found->ip ? &context.wide : &before;
+            found->sp = mine->Rsp;
+            found->bp = mine->Rbp;
+        }
+    }
 
     if (dbg->bits == 32)
-        count = add_skipped_caller(dbg, ip, sp, addresses, count, max);
+        count = add_skipped_caller(dbg, &top, top.bp, frames, count, max);
     return count;
+}
+
+int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max)
+{
+    Frame frames[MAX_STACK];
+    int count = walk_stack(dbg, thread_id, frames, max < MAX_STACK ? max : MAX_STACK);
+
+    for (int i = 0; i < count; i++)
+        addresses[i] = frames[i].ip;
+    return count;
+}
+
+/*
+ * The registers as they were in one level of the call stack, 0 being where the
+ * thread is. For the callers only the instruction, stack and frame pointers are
+ * right, which is all that is needed to find their variables.
+ */
+int stack_frame(Debugger *dbg, DWORD thread_id, int level, Registers *out)
+{
+    Frame frames[MAX_STACK];
+
+    if (!registers_read(dbg, thread_id, out))
+        return 0;
+    if (level == 0)
+        return 1;
+    int count = walk_stack(dbg, thread_id, frames, MAX_STACK);
+    if (level < 0 || level >= count)
+        return 0;
+    out->ip = frames[level].ip;
+    out->general[REG_SP] = frames[level].sp;
+    out->general[REG_BP] = frames[level].bp;
+    return 1;
 }

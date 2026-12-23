@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "haltscope.h"
-#include <dbghelp.h>        /* needs windows.h first, from haltscope.h */
+#include "dwarf.h"
+#include <dbghelp.h>        /* needs windows.h first, from dwarf.h */
 
 #define NAME_SIZE 128
 #define MAX_FILE_SIZE (512u * 1024u * 1024u)
@@ -165,6 +165,18 @@ DWORD64 symbols_function_start(DWORD64 address)
     return symbol ? symbol->start : 0;
 }
 
+/* Where the next function starts, or the section ends. 0: unknown. */
+DWORD64 symbols_function_end(DWORD64 address)
+{
+    const Symbol *symbol = symbol_containing(address);
+    if (!symbol)
+        return 0;
+    for (const Symbol *next = symbol + 1; next < symbols + symbol_count; next++)
+        if (next->start > symbol->start)
+            return next->start < symbol->end ? next->start : symbol->end;
+    return symbol->end;
+}
+
 void symbols_init(HANDLE process, int bits)
 {
     program_bits = bits;
@@ -190,12 +202,14 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
 
     /* a 32-bit program also carries some 64-bit DLLs of Windows: not its code */
     if (!(readable && program_bits == 32 && pe.bits == 64)) {
-        SymLoadModuleEx(process, file, name, NULL, base, module_size(process, base), NULL, 0);
+        DWORD mapped = module_size(process, base);
+        SymLoadModuleEx(process, file, name, NULL, base, mapped, NULL, 0);
         if (is_program)
             source_set_program(name);
         if (readable) {
             add_symbol_table(&pe, base, is_program);
             lines_add(&pe, base);
+            debuginfo_add(&pe, base, mapped);
         }
     }
     free(data);
@@ -216,6 +230,7 @@ void symbols_remove_module(HANDLE process, DWORD64 base)
             symbols[kept++] = symbols[i];
     symbol_count = kept;
     lines_remove(base);
+    debuginfo_remove(base);
     SymUnloadModule64(process, base);
 }
 
@@ -226,6 +241,7 @@ void symbols_close(HANDLE process)
     symbols = NULL;
     symbol_count = symbol_capacity = 0;
     lines_clear();
+    debuginfo_clear();
 }
 
 /* ---- lookups ---------------------------------------------------------- */
