@@ -156,6 +156,22 @@ int breakpoint_delete(Debugger *dbg, int number)
     return 1;
 }
 
+/*
+ * A DLL is leaving the program. Its breakpoints are forgotten, not lifted:
+ * there is nothing to write into any more.
+ */
+void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
+{
+    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+        Breakpoint *bp = &dbg->breakpoints[i];
+        if (is_planted(bp) && bp->address - start < size) {
+            if (bp->state == BP_SET)
+                say("breakpoint %d is gone: its DLL was unloaded\n", i + 1);
+            bp->state = BP_DELETED;
+        }
+    }
+}
+
 /* Before letting the program go: put all its own bytes back. */
 void breakpoint_remove_all(Debugger *dbg)
 {

@@ -385,10 +385,12 @@ static int debug_loop(Debugger *dbg)
             if (event.u.LoadDll.hFile)
                 CloseHandle(event.u.LoadDll.hFile);
             break;
-        case UNLOAD_DLL_DEBUG_EVENT:
-            symbols_remove_module(dbg->process,
-                                  (DWORD64)(uintptr_t)event.u.UnloadDll.lpBaseOfDll);
+        case UNLOAD_DLL_DEBUG_EVENT: {
+            DWORD64 base = (DWORD64)(uintptr_t)event.u.UnloadDll.lpBaseOfDll;
+            breakpoint_forget(dbg, base, symbols_module_size(dbg->process, base));
+            symbols_remove_module(dbg->process, base);
             break;
+        }
         case OUTPUT_DEBUG_STRING_EVENT:
             on_debug_string(dbg, &event.u.DebugString);
             break;

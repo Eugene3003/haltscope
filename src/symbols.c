@@ -201,6 +201,13 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
     free(data);
 }
 
+/* How many bytes of the program a loaded module takes; 0 if unknown. */
+DWORD64 symbols_module_size(HANDLE process, DWORD64 base)
+{
+    IMAGEHLP_MODULE64 module = { .SizeOfStruct = sizeof module };
+    return SymGetModuleInfo64(process, base, &module) ? module.ImageSize : 0;
+}
+
 void symbols_remove_module(HANDLE process, DWORD64 base)
 {
     size_t kept = 0;

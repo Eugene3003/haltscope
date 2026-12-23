@@ -60,6 +60,7 @@ std::vector<std::string> source_lines;
 int source_width;                       /* of the longest line, in pixels */
 
 bool stopped;                           /* the debugger waits for a command */
+bool ran_since_view;                    /* the program has run since the last */
 bool running_shown;                     /* it has run long enough to say so */
 bool ended, closing, quit_when_stopped;
 ULONGLONG close_started;
@@ -346,10 +347,12 @@ void show_view(View *next)
     view = next;
 
     /* follow the program when it has moved, else leave the user's place alone */
-    bool moved = !old || current_address(old) != current_address(view) ||
+    bool moved = !old || ran_since_view ||
+                 current_address(old) != current_address(view) ||
                  std::strcmp(old->source_path, view->source_path) != 0 ||
                  old->source_focus != view->source_focus;
 
+    ran_since_view = false;
     fill_registers(view->registers);
     fill_list(stack_list, view->stack, 4);
     fill_list(thread_list, view->threads, 4);
@@ -809,6 +812,7 @@ void on_timer(UINT_PTR timer)
 void on_running()
 {
     stopped = false;
+    ran_since_view = true;
     SetTimer(main_window, TIMER_SLOW, SLOW_MS, nullptr);
 }
 

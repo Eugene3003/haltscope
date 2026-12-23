@@ -160,6 +160,7 @@ int breakpoint_delete(Debugger *dbg, int number);
 Breakpoint *breakpoint_at(Debugger *dbg, DWORD64 address);
 int breakpoint_is_gone(Debugger *dbg, DWORD64 address);
 void breakpoint_remove_all(Debugger *dbg);
+void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size);
 void breakpoint_plant(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_lift(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
@@ -224,6 +225,7 @@ int source_list(const char *path, int first, int last, int current);
 void symbols_init(HANDLE process, int bits);
 void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_program);
 void symbols_remove_module(HANDLE process, DWORD64 base);
+DWORD64 symbols_module_size(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
 DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
