@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define MAX_BREAKPOINTS 64
+#define BREAKPOINT_SLOTS (MAX_BREAKPOINTS + 2)  /* and two of our own */
 #define MAX_STACK 64            /* levels of the call stack we look at */
 
 /* what 32-bit code raises instead of the usual breakpoint and single step */
@@ -19,7 +20,9 @@ typedef struct {
     int suspended;              /* we paused it while another thread steps */
 } Thread;
 
-typedef enum { BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY } BreakpointState;
+typedef enum {
+    BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY, BP_WATCH, BP_ENTRY
+} BreakpointState;
 
 typedef struct HitRule HitRule;        /* rules.c */
 
@@ -28,6 +31,7 @@ typedef struct {
     DWORD64 address;
     unsigned char original;     /* the byte that int3 replaced */
     HitRule *rule;              /* when to stop, what to print; NULL: just stop */
+    struct Watch *watch;        /* BP_WATCH: address is data, not code */
 } Breakpoint;
 
 /* What the user asked for at the prompt. */
@@ -75,7 +79,8 @@ typedef struct {
     DWORD current_thread;       /* the thread the prompt talks about */
 
     /* the last one is the stepper's own, temporary breakpoint */
-    Breakpoint breakpoints[MAX_BREAKPOINTS + 1];
+    Breakpoint breakpoints[BREAKPOINT_SLOTS];
+    DWORD64 entry;              /* where the program's own code starts */
 
     /* single-step state */
     int stepping;               /* the trap flag is set on step_thread */
@@ -162,6 +167,9 @@ void plan_cancel(Debugger *dbg);
 
 /* breakpoints.c */
 int breakpoint_add(Debugger *dbg, DWORD64 address);     /* number, or -1 */
+Breakpoint *breakpoint_slot(Debugger *dbg);             /* a free one, or NULL */
+void breakpoint_add_entry(Debugger *dbg);               /* a stop of our own */
+void breakpoint_remove_entry(Debugger *dbg);
 int breakpoint_add_temporary(Debugger *dbg, DWORD64 address);
 void breakpoint_remove_temporary(Debugger *dbg);
 int breakpoint_delete(Debugger *dbg, int number);
@@ -248,6 +256,16 @@ int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t
 void rule_free(HitRule *rule);
 void rule_describe(const HitRule *rule, char *text, size_t size);
 int rule_check(Debugger *dbg, DWORD thread_id, int number, const HitRule *rule);
+
+/* watch.c: stop when the program changes a value */
+void watch_new_thread(Debugger *dbg, DWORD thread_id);
+void watch_reapply(Debugger *dbg);
+int watch_fired(Debugger *dbg, DWORD thread_id);
+void watch_describe(const Breakpoint *bp, char *text, size_t size);
+void watch_remove(Debugger *dbg, Breakpoint *bp);
+void watch_check_scopes(Debugger *dbg);
+void watch_refresh(Debugger *dbg);
+void watch_forget(Debugger *dbg, DWORD64 start, DWORD64 size);
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);

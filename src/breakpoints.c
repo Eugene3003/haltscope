@@ -30,12 +30,12 @@ static int is_code(HANDLE process, DWORD64 address)
 
 static int is_planted(const Breakpoint *bp)
 {
-    return bp->state == BP_SET || bp->state == BP_TEMPORARY;
+    return bp->state == BP_SET || bp->state == BP_TEMPORARY || bp->state == BP_ENTRY;
 }
 
 Breakpoint *breakpoint_at(Debugger *dbg, DWORD64 address)
 {
-    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
         if (is_planted(bp) && bp->address == address)
             return bp;
@@ -63,7 +63,7 @@ int breakpoint_is_gone(Debugger *dbg, DWORD64 address)
              before == 0xCD);
 }
 
-static Breakpoint *free_slot(Debugger *dbg)
+Breakpoint *breakpoint_slot(Debugger *dbg)
 {
     /* unused slots first, so that numbers of deleted ones are not reused soon */
     for (int i = 0; i < MAX_BREAKPOINTS; i++)
@@ -79,11 +79,13 @@ int breakpoint_add(Debugger *dbg, DWORD64 address)
 {
     unsigned char original;
 
+    if (address == dbg->entry)
+        breakpoint_remove_entry(dbg);       /* this one will stop there */
     if (breakpoint_at(dbg, address)) {
         say("there is already a breakpoint there\n");
         return -1;
     }
-    Breakpoint *bp = free_slot(dbg);
+    Breakpoint *bp = breakpoint_slot(dbg);
     if (!bp) {
         say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
         return -1;
@@ -122,6 +124,8 @@ int breakpoint_add_temporary(Debugger *dbg, DWORD64 address)
 
     breakpoint_remove_temporary(dbg);
     dbg->plan.run_to = address;
+    if (address == dbg->entry)
+        breakpoint_remove_entry(dbg);
     if (breakpoint_at(dbg, address))
         return 1;
     if (!is_code(dbg->process, address) ||
@@ -136,6 +140,35 @@ int breakpoint_add_temporary(Debugger *dbg, DWORD64 address)
     return 1;
 }
 
+/*
+ * Windows gives the first thread fresh registers when its loader is done, and
+ * watchpoints set before that are lost. One more stop, at the program's entry
+ * point, puts them back.
+ */
+void breakpoint_add_entry(Debugger *dbg)
+{
+    Breakpoint *bp = &dbg->breakpoints[MAX_BREAKPOINTS + 1];
+    unsigned char original;
+
+    if (!dbg->entry || breakpoint_at(dbg, dbg->entry) ||
+        !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)dbg->entry,
+                           &original, 1, NULL) ||
+        original == INT3 || !write_byte(dbg->process, dbg->entry, INT3))
+        return;
+    bp->state = BP_ENTRY;
+    bp->address = dbg->entry;
+    bp->original = original;
+}
+
+void breakpoint_remove_entry(Debugger *dbg)
+{
+    Breakpoint *bp = &dbg->breakpoints[MAX_BREAKPOINTS + 1];
+    if (bp->state == BP_ENTRY) {
+        breakpoint_lift(dbg, bp);
+        bp->state = BP_DELETED;
+    }
+}
+
 void breakpoint_remove_temporary(Debugger *dbg)
 {
     Breakpoint *bp = &dbg->breakpoints[MAX_BREAKPOINTS];
@@ -147,11 +180,16 @@ void breakpoint_remove_temporary(Debugger *dbg)
 
 int breakpoint_delete(Debugger *dbg, int number)
 {
-    if (number < 1 || number > MAX_BREAKPOINTS ||
-        dbg->breakpoints[number - 1].state != BP_SET)
+    if (number < 1 || number > MAX_BREAKPOINTS)
         return 0;
 
     Breakpoint *bp = &dbg->breakpoints[number - 1];
+    if (bp->state == BP_WATCH) {
+        watch_remove(dbg, bp);
+        return 1;
+    }
+    if (bp->state != BP_SET)
+        return 0;
     breakpoint_lift(dbg, bp);
     bp->state = BP_DELETED;
     rule_free(bp->rule);
@@ -165,7 +203,8 @@ int breakpoint_delete(Debugger *dbg, int number)
  */
 void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
 {
-    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+    watch_forget(dbg, start, size);
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
         if (is_planted(bp) && bp->address - start < size) {
             if (bp->state == BP_SET)
@@ -180,9 +219,11 @@ void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
 /* Before letting the program go: put all its own bytes back. */
 void breakpoint_remove_all(Debugger *dbg)
 {
-    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
-        if (is_planted(bp)) {
+        if (bp->state == BP_WATCH) {
+            watch_remove(dbg, bp);      /* a trap without us would kill it */
+        } else if (is_planted(bp)) {
             breakpoint_lift(dbg, bp);
             bp->state = BP_DELETED;
             rule_free(bp->rule);
@@ -205,7 +246,7 @@ void breakpoint_lift(Debugger *dbg, const Breakpoint *bp)
 void breakpoint_rewrite(Debugger *dbg, DWORD64 address,
                         const unsigned char *bytes, size_t size)
 {
-    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
         if (is_planted(bp) && bp->address >= address && bp->address - address < size) {
             bp->original = bytes[bp->address - address];
@@ -218,7 +259,7 @@ void breakpoint_rewrite(Debugger *dbg, DWORD64 address,
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,
                      unsigned char *bytes, size_t size)
 {
-    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         const Breakpoint *bp = &dbg->breakpoints[i];
         if (is_planted(bp) && bp->address >= address && bp->address - address < size)
             bytes[bp->address - address] = bp->original;

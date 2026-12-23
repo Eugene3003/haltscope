@@ -8,6 +8,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 
 - **Crash report:** what went wrong, where, the registers and the call stack
 - **Breakpoints:** by function name, source line or address, with conditions, or ones that only print values and run on
+- **Watchpoints:** stop when a variable or a piece of memory gets another value
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
 - **Variables:** arguments and local variables by name, and expressions such as `list->next->value`, in programs built with `gcc -g -O0`
@@ -46,7 +47,8 @@ Commands at the `(hs)` prompt:
 | `p <expression>` | show a variable or an expression |
 | `locals [frame]` | show the arguments and local variables, here or in a caller |
 | `bl` | list breakpoints |
-| `d <number>` | delete a breakpoint |
+| `watch <what>` | stop when a variable, or an address, gets another value |
+| `d <number>` | delete a breakpoint or a watchpoint |
 | `c` | continue |
 | `s`, `n` | step one source line, into calls (`s`) or over them (`n`) |
 | `si`, `ni` | step one instruction, into or over calls |
@@ -93,6 +95,15 @@ It looks in the current function first, then at globals. `set` changes a variabl
     log 2: i = 4, sum = 20
 
 A condition is any expression `p` takes. A log point prints its values each time the program passes, and lets it run on; text in quotes is printed as it is, and without values it says where it is.
+
+## Watchpoints
+
+    (hs) watch total
+    watchpoint 1: total (4 bytes at 0x7ff7297f7020) = 0
+    (hs) c
+    watchpoint 1: total changed from 0 to 5
+
+`watch` takes a variable (`total`, `p->next`, `grid[1][2]`), or an address and a size (`watch 0x7ff7297f7020 8`). The CPU does the watching, so the program keeps its speed, and there are limits: four at a time, each 1, 2, 4 or 8 bytes (not 8 in a 32-bit program). A watchpoint on a local variable ends when its function returns. Changes that Windows makes for the program, such as `ReadFile` filling a buffer, are not noticed.
 
 ## The window
 

@@ -16,7 +16,8 @@ static const char HELP[] =
     "                 \"b <where> if i > 3\" stops only when that is true\n"
     "  log <where> .. print values and run on, for example log square x\n"
     "  bl             list breakpoints\n"
-    "  d <number>     delete a breakpoint\n"
+    "  d <number>     delete a breakpoint or watchpoint\n"
+    "  watch <what>   stop when a variable, or an address, gets another value\n"
     "  c              continue\n"
     "  s, n           step one source line: into calls (s) or over them (n)\n"
     "  si, ni         step one instruction: into calls (si) or over them (ni)\n"
@@ -223,6 +224,12 @@ static void list_breakpoints(Debugger *dbg)
     int shown = 0;
     for (int i = 0; i < MAX_BREAKPOINTS; i++) {
         const Breakpoint *bp = &dbg->breakpoints[i];
+        if (bp->state == BP_WATCH) {
+            char what[600];
+            watch_describe(bp, what, sizeof what);
+            say("  %d  watch %s\n", i + 1, what);
+            shown++;
+        }
         if (bp->state != BP_SET)
             continue;
         char where[512], rule[600];
@@ -494,6 +501,25 @@ static void set_value(Debugger *dbg, char *rest)
         set_register(&context, name, value);
     else
         set_variable(&context, rest, value);
+    watch_refresh(dbg);
+}
+
+static void set_watchpoint(Debugger *dbg, const char *what)
+{
+    Context context;
+    char text[600];
+
+    if (!*what) {
+        say("usage: watch <variable>, or watch <address> [1, 2, 4 or 8 bytes]\n");
+    } else if (!open_context(dbg, -1, &context)) {
+        say("cannot read the registers\n");
+    } else {
+        int number = watch_add(&context, what);
+        if (number > 0) {
+            watch_describe(&dbg->breakpoints[number - 1], text, sizeof text);
+            say("watchpoint %d: %s\n", number, text);
+        }
+    }
 }
 
 /* "w <where> 90 90": byte is the first of them, strtok has the rest. */
@@ -521,8 +547,10 @@ static void write_memory(Debugger *dbg, const char *where, const char *byte)
         }
         bytes[count++] = (unsigned char)strtoul(byte, NULL, 16);
     }
-    if (memory_write(dbg, address, bytes, count))
+    if (memory_write(dbg, address, bytes, count)) {
+        watch_refresh(dbg);
         print_memory(dbg, address, count);
+    }
     else
         say("cannot write memory at 0x%llx\n", (unsigned long long)address);
 }
@@ -724,16 +752,23 @@ Action commands_prompt(Debugger *dbg)
             set_breakpoint(dbg, rest, 0);
         } else if (strcmp(command, "log") == 0) {
             set_breakpoint(dbg, rest, 1);
+        } else if (strcmp(command, "watch") == 0) {
+            set_watchpoint(dbg, rest);
         } else if (is(command, "bl", "breakpoints")) {
             list_breakpoints(dbg);
         } else if (is(command, "d", "delete")) {
             DWORD64 number;
             if (!first || !parse_number(first, &number))
                 say("usage: d <number from bl>\n");
-            else if (number <= MAX_BREAKPOINTS && breakpoint_delete(dbg, (int)number))
-                say("deleted breakpoint %d\n", (int)number);
-            else
-                say("there is no breakpoint %s\n", first);
+            else {
+                int watched = number >= 1 && number <= MAX_BREAKPOINTS &&
+                              dbg->breakpoints[number - 1].state == BP_WATCH;
+                if (number <= MAX_BREAKPOINTS && breakpoint_delete(dbg, (int)number))
+                    say("deleted %s %d\n", watched ? "watchpoint" : "breakpoint",
+                        (int)number);
+                else
+                    say("there is no breakpoint %s\n", first);
+            }
         } else if (is(command, "r", "regs")) {
             print_registers(dbg);
         } else if (is(command, "bt", "stack")) {

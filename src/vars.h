@@ -79,8 +79,12 @@ int expr_true(Context *context, const Expr *expr, int *truth, char *error, size_
 int value_number(Context *context, const Value *value, uint64_t *number,
                  char *error, size_t size);
 void value_format(Context *context, const Value *value, char *text, size_t size);
+uint64_t value_size(Context *context, const Value *value);    /* in bytes */
 void type_format(const Type *type, char *text, size_t size);
 int value_write(Context *context, const Value *target, const Value *source,
                 char *error, size_t size);
+
+/* watch.c: "watch total" or "watch 0x1234 4". The new number, or -1. */
+int watch_add(Context *context, const char *text);
 
 #endif

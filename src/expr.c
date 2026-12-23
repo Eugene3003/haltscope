@@ -953,6 +953,16 @@ static int element(Eval *e, const Value *value, int64_t index, Value *out)
 
 static int evaluate(Eval *e, const Expr *expr, Value *out);
 
+/* Was any part of the program built with debug information? */
+static int any_debug_information(void)
+{
+    const Module *module;
+    for (size_t i = 0; (module = debuginfo_module(i)) != NULL; i++)
+        if (module->info.size)
+            return 1;
+    return 0;
+}
+
 /* A name: of a variable, an enum value or a function. */
 static int lookup(Eval *e, const char *name, Value *out)
 {
@@ -988,7 +998,7 @@ static int lookup(Eval *e, const char *name, Value *out)
         return 1;
     }
     return fail(e, "there is no variable called %s here%s", name,
-                context->module ? ""
+                context->module || any_debug_information() ? ""
                     : " (there is no debug information: build with gcc -g -O0)");
 }
 
@@ -1551,6 +1561,11 @@ static void format_value(Eval *e, Buffer *b, const Value *value, int depth)
             put(b, "'");
         }
     }
+}
+
+uint64_t value_size(Context *context, const Value *value)
+{
+    return type_size(value->type, context->dbg->bits, 0);
 }
 
 void value_format(Context *context, const Value *value, char *text, size_t size)

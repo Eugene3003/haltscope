@@ -55,6 +55,7 @@ static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
     dbg->has_pending = 0;
     dbg->waiting_thread = 0;
     dbg->current_thread = thread_id;
+    watch_check_scopes(dbg);
 
     for (;;) {
         Action action = prompt(dbg);
@@ -220,6 +221,12 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
          */
         if (dbg->lifted && thread_id != dbg->step_thread)
             return;
+        if (address == dbg->entry)
+            watch_reapply(dbg);     /* the loader is done with the registers */
+        if (bp->state == BP_ENTRY) {
+            breakpoint_remove_entry(dbg);
+            return;
+        }
         if (bp->state == BP_TEMPORARY) {
             if (plan_is_back(dbg, thread_id)) {
                 breakpoint_remove_temporary(dbg);
@@ -247,6 +254,7 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
     } else if (!dbg->started) {
         /* Windows raises one breakpoint by itself before the program runs */
         dbg->started = 1;
+        breakpoint_add_entry(dbg);
         if (dbg->stop_at_start) {
             say("paused before the program starts: "
                    "set breakpoints, then type c (h for help)\n");
@@ -274,9 +282,17 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
 
     DWORD code = record->ExceptionCode;
     if (code == EXCEPTION_SINGLE_STEP || code == WOW64_SINGLE_STEP) {
-        if (dbg->stepping && thread_id == dbg->step_thread) {
-            int report = dbg->report_step;
+        /* one step is done, a watched value was written, or both */
+        int stepped = dbg->stepping && thread_id == dbg->step_thread;
+        int report = stepped && dbg->report_step;
+
+        if (stepped)
             step_end(dbg);
+        if (watch_fired(dbg, thread_id)) {
+            dbg->current_thread = thread_id;
+            print_location(dbg, address);
+            stop_and_prompt(dbg, thread_id);
+        } else if (stepped) {
             if (dbg->has_pending)
                 start_pending(dbg);
             else if (report)
@@ -347,6 +363,7 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
     BOOL is_32_bit = FALSE;
 
     dbg->process = info->hProcess;
+    dbg->entry = (DWORD64)(uintptr_t)info->lpStartAddress;
     add_thread(dbg, event->dwThreadId, info->hThread);
     DuplicateHandle(GetCurrentProcess(), dbg->process, GetCurrentProcess(),
                     &dbg->keep_process, 0, FALSE, DUPLICATE_SAME_ACCESS);
@@ -425,8 +442,10 @@ static int debug_loop(Debugger *dbg)
             if (pause_is_breakin(
                     (DWORD64)(uintptr_t)event.u.CreateThread.lpStartAddress))
                 dbg->breakin_thread = event.dwThreadId;
-            else
+            else {
                 add_thread(dbg, event.dwThreadId, event.u.CreateThread.hThread);
+                watch_new_thread(dbg, event.dwThreadId);
+            }
             break;
         case EXIT_THREAD_DEBUG_EVENT:
             on_thread_exit(dbg, event.dwThreadId);
