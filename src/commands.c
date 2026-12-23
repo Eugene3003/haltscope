@@ -28,8 +28,10 @@ static const char HELP[] =
     "  t [number]     list the threads, or look at another one\n"
     "  w <where> <b>  write hex bytes into memory\n"
     "  set <reg> <v>  change a register\n"
-    "  q              end the program and quit\n"
-    "  h              show this help\n";
+    "  detach         let the program run on without haltscope\n"
+    "  q              end the program and quit (an attached one is let go)\n"
+    "  h              show this help\n"
+    "While the program runs, Ctrl+C pauses it.\n";
 
 /* ---- reading what the user typed -------------------------------------- */
 
@@ -458,8 +460,14 @@ Action commands_prompt(Debugger *dbg)
     for (;;) {
         printf("(hs) ");
         if (!fgets(line, sizeof line, stdin)) {
-            /* end of input: let a crashed program finish, otherwise quit */
+            /* Ctrl+C interrupts the reading; its handler needs a moment */
+            Sleep(50);
             printf("\n");
+            if (pause_key_pressed()) {
+                clearerr(stdin);
+                continue;
+            }
+            /* end of input: let a crashed program finish, otherwise quit */
             return dbg->crashed ? ACTION_CONTINUE : ACTION_QUIT;
         }
         if (!_isatty(_fileno(stdin)))
@@ -480,6 +488,8 @@ Action commands_prompt(Debugger *dbg)
             return action;
         } else if (is(command, "q", "quit")) {
             return ACTION_QUIT;
+        } else if (strcmp(command, "detach") == 0) {
+            return ACTION_DETACH;
         } else if (is(command, "b", "break")) {
             set_breakpoint(dbg, first);
         } else if (is(command, "bl", "breakpoints")) {

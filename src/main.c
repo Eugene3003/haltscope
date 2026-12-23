@@ -80,6 +80,12 @@ int main(int argc, char **argv)
     /* keep our lines in order with the lines the debugged program prints */
     setvbuf(stdout, NULL, _IONBF, 0);
 
+    if (argc == 3 && strcmp(argv[1], "-p") == 0) {
+        char *end;
+        unsigned long process_id = strtoul(argv[2], &end, 10);
+        if (end != argv[2] && !*end && process_id)
+            return debugger_attach(process_id);
+    }
     if (first < argc && strcmp(argv[first], "-r") == 0) {
         stop_at_start = 0;
         first++;
@@ -87,7 +93,9 @@ int main(int argc, char **argv)
     if (first >= argc || argv[first][0] == '-') {
         fprintf(stderr,
                 "usage: haltscope [-r] program.exe [arguments...]\n"
-                "  -r   run straight away and stop only on a crash\n");
+                "       haltscope -p <process id>\n"
+                "  -r   run straight away and stop only on a crash\n"
+                "  -p   attach to a program that is already running\n");
         return 1;
     }
 

@@ -30,6 +30,7 @@ typedef enum {
     ACTION_STEP_INSTRUCTION,
     ACTION_NEXT_INSTRUCTION,
     ACTION_FINISH,              /* until this function returns */
+    ACTION_DETACH,              /* let it run on without us */
     ACTION_QUIT
 } Action;
 
@@ -80,7 +81,11 @@ typedef struct {
 
     int started;                /* Windows' own first breakpoint has passed */
     int stop_at_start;
+    int attached;               /* it was running before we came */
+    DWORD breakin_thread;       /* made only to pause the program */
+    HANDLE keep_process;        /* our own handle, to wait for its end */
     int crashed;
+    int detach;
     int quit;
     int failed;
 } Debugger;
@@ -95,6 +100,16 @@ typedef struct {
 
 /* debugger.c */
 int debugger_run(const char *program, char *command_line, int stop_at_start);
+int debugger_attach(DWORD process_id);
+
+/* session.c: pausing, detaching, ending */
+void pause_setup(void);
+void pause_allow(HANDLE process);
+int pause_was_requested(void);
+int pause_key_pressed(void);
+int pause_is_breakin(DWORD64 thread_start);
+void session_detach(Debugger *dbg, DEBUG_EVENT *event, DWORD status);
+void session_kill(Debugger *dbg, DEBUG_EVENT *event);
 
 /* target.c: threads, registers, memory, call stack */
 Thread *find_thread(Debugger *dbg, DWORD id);
@@ -123,6 +138,7 @@ void breakpoint_remove_temporary(Debugger *dbg);
 int breakpoint_delete(Debugger *dbg, int number);
 Breakpoint *breakpoint_at(Debugger *dbg, DWORD64 address);
 int breakpoint_is_gone(Debugger *dbg, DWORD64 address);
+void breakpoint_remove_all(Debugger *dbg);
 void breakpoint_plant(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_lift(Debugger *dbg, const Breakpoint *bp);
 void breakpoint_mask(const Debugger *dbg, DWORD64 address,

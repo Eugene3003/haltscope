@@ -11,6 +11,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
 - **Changing things:** write into memory and set registers
+- **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
 - Shows the program's `OutputDebugString` messages
@@ -27,6 +28,7 @@ Then run `build.bat`. The result is a single `haltscope.exe`.
 
     haltscope program.exe [arguments]       pause before the program starts
     haltscope -r program.exe [arguments]    run at once, stop only if it crashes
+    haltscope -p <process id>               attach to a program that is already running
 
 Commands at the `(hs)` prompt:
 
@@ -47,7 +49,8 @@ Commands at the `(hs)` prompt:
 | `t [number]` | list the threads, or look at another one |
 | `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
 | `set <register> <value>` | change a register, for example `set rcx 10` |
-| `q` | end the program and quit |
+| `detach` | let the program run on without haltscope |
+| `q` | end the program and quit (an attached one is let go instead) |
 | `h` | show help |
 
 `<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a source line (`main.c:12`), a `0x` address or a register (`$rsp`).
@@ -75,7 +78,7 @@ A program that writes through a NULL pointer:
 - 64-bit programs only
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - C++ names from g++ are shown mangled
-- Cannot attach to a running program, follow child processes or pause a running program (Ctrl+C ends both haltscope and the program)
+- Does not follow child processes
 
 ## License
 

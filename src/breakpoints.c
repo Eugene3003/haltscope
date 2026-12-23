@@ -156,6 +156,18 @@ int breakpoint_delete(Debugger *dbg, int number)
     return 1;
 }
 
+/* Before letting the program go: put all its own bytes back. */
+void breakpoint_remove_all(Debugger *dbg)
+{
+    for (int i = 0; i <= MAX_BREAKPOINTS; i++) {
+        Breakpoint *bp = &dbg->breakpoints[i];
+        if (is_planted(bp)) {
+            breakpoint_lift(dbg, bp);
+            bp->state = BP_DELETED;
+        }
+    }
+}
+
 void breakpoint_plant(Debugger *dbg, const Breakpoint *bp)
 {
     write_byte(dbg->process, bp->address, INT3);

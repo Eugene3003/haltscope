@@ -27,6 +27,26 @@ static int resume(Debugger *dbg, DWORD stopped, Action action)
     return plan_start(dbg, chosen, action);
 }
 
+/* The prompt. Ctrl+C does not pause a program that is already stopped. */
+static Action prompt(Debugger *dbg)
+{
+    pause_allow(NULL);
+    Action action = commands_prompt(dbg);
+    pause_allow(dbg->process);
+    return action;
+}
+
+/* Is this an answer that ends the session? */
+static int session_over(Debugger *dbg, Action action)
+{
+    if (action != ACTION_QUIT && action != ACTION_DETACH)
+        return 0;
+    dbg->quit = 1;
+    /* a program we did not start is not ours to end */
+    dbg->detach = action == ACTION_DETACH || dbg->attached;
+    return 1;
+}
+
 /* Talk to the user, then do what they asked. */
 static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
 {
@@ -36,12 +56,8 @@ static void stop_and_prompt(Debugger *dbg, DWORD thread_id)
     dbg->current_thread = thread_id;
 
     for (;;) {
-        Action action = commands_prompt(dbg);
-        if (action == ACTION_QUIT) {
-            dbg->quit = 1;
-            return;
-        }
-        if (resume(dbg, thread_id, action))
+        Action action = prompt(dbg);
+        if (session_over(dbg, action) || resume(dbg, thread_id, action))
             return;
     }
 }
@@ -129,8 +145,41 @@ static void report_crash(Debugger *dbg, const EXCEPTION_RECORD *record)
     print_stack(dbg);
 }
 
+/* The int3 of the thread Windows makes for attaching and for pausing. */
+static void on_breakin(Debugger *dbg)
+{
+    Registers registers;
+    const char *why;
+
+    if (!dbg->started) {
+        dbg->started = 1;
+        why = "attached";
+    } else if (pause_was_requested()) {
+        why = "paused";
+    } else {
+        return;             /* too late: we have stopped since it was asked */
+    }
+    if (!dbg->thread_count)
+        return;
+
+    /* show the oldest thread, which is normally the main one */
+    DWORD shown = dbg->threads[0].id;
+    dbg->current_thread = shown;
+    printf("%s in thread %d: ", why, dbg->threads[0].number);
+    if (registers_read(dbg, shown, &registers))
+        print_location(dbg, registers.ip);
+    else
+        printf("\n");
+    stop_and_prompt(dbg, shown);
+}
+
 static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
 {
+    if (thread_id == dbg->breakin_thread) {
+        on_breakin(dbg);
+        return;
+    }
+
     Breakpoint *bp = breakpoint_at(dbg, address);
 
     if (bp) {
@@ -162,6 +211,8 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
             printf("paused before the program starts: "
                    "set breakpoints, then type c (h for help)\n");
             stop_and_prompt(dbg, thread_id);
+        } else {
+            pause_allow(dbg->process);      /* from here on Ctrl+C can pause it */
         }
     } else if (breakpoint_is_gone(dbg, address)) {
         /* a thread reporting an int3 that we removed a moment ago */
@@ -198,6 +249,11 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         return DBG_CONTINUE;
     }
 
+    /* Ctrl+C is for haltscope, which pauses: the program does not see it */
+    if (record->ExceptionCode == DBG_CONTROL_C ||
+        record->ExceptionCode == DBG_CONTROL_BREAK)
+        return DBG_CONTINUE;
+
     /* the instruction we were stepping raised something */
     int step_failed = dbg->stepping && thread_id == dbg->step_thread && dbg->report_step;
     if (dbg->stepping && thread_id == dbg->step_thread) {
@@ -226,8 +282,7 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
     dbg->current_thread = thread_id;
     dbg->crashed = 1;
     report_crash(dbg, record);
-    if (commands_prompt(dbg) == ACTION_QUIT)
-        dbg->quit = 1;
+    session_over(dbg, prompt(dbg));
     return DBG_EXCEPTION_NOT_HANDLED;
 }
 
@@ -240,11 +295,14 @@ static void on_process_start(Debugger *dbg, const DEBUG_EVENT *event)
 
     dbg->process = info->hProcess;
     add_thread(dbg, event->dwThreadId, info->hThread);
+    DuplicateHandle(GetCurrentProcess(), dbg->process, GetCurrentProcess(),
+                    &dbg->keep_process, 0, FALSE, DUPLICATE_SAME_ACCESS);
 
     if (IsWow64Process(dbg->process, &is_32_bit) && is_32_bit) {
         fprintf(stderr, "haltscope: this is a 32-bit program; "
                         "only 64-bit programs are supported\n");
         dbg->quit = dbg->failed = 1;
+        dbg->detach = dbg->attached;
     } else {
         symbols_init(dbg->process);
         symbols_add_module(dbg->process, info->hFile,
@@ -260,6 +318,8 @@ static void on_thread_exit(Debugger *dbg, DWORD thread_id)
         step_end(dbg);
     if (dbg->plan.kind != PLAN_NONE && thread_id == dbg->plan.thread)
         plan_cancel(dbg);
+    if (thread_id == dbg->breakin_thread)
+        dbg->breakin_thread = 0;    /* Windows gives ids out again */
     remove_thread(dbg, thread_id);
 }
 
@@ -280,38 +340,100 @@ static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)
 
 /* ---- the loop --------------------------------------------------------- */
 
-/*
- * End the program while an event is still pending. We wait until it is gone:
- * its .exe stays locked for a moment otherwise, and a rebuild would fail.
- */
-static void kill_program(Debugger *dbg, DEBUG_EVENT *event)
+static int report_exit(DWORD code)
 {
-    TerminateProcess(dbg->process, 1);
-    while (ContinueDebugEvent(event->dwProcessId, event->dwThreadId, DBG_CONTINUE) &&
-           WaitForDebugEvent(event, 5000)) {
-        if (event->dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && event->u.LoadDll.hFile)
-            CloseHandle(event->u.LoadDll.hFile);
-        if (event->dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
-            ContinueDebugEvent(event->dwProcessId, event->dwThreadId, DBG_CONTINUE);
+    if (code > 0xFFFF)                  /* an exception code */
+        printf("program exited with code 0x%08lX\n", code);
+    else
+        printf("program exited with code %lu\n", code);
+    return (int)code;
+}
+
+/* Follow the program until it ends or the user is done with it. */
+static int debug_loop(Debugger *dbg)
+{
+    DEBUG_EVENT event;
+    DWORD status = DBG_CONTINUE;
+    int result = 0, exited = 0;
+
+    while (!exited && !dbg->quit) {
+        if (!WaitForDebugEvent(&event, INFINITE)) {
+            fprintf(stderr, "haltscope: lost the program (error %lu)\n", GetLastError());
+            dbg->failed = 1;
             break;
         }
+        status = DBG_CONTINUE;
+
+        switch (event.dwDebugEventCode) {
+        case CREATE_PROCESS_DEBUG_EVENT:
+            on_process_start(dbg, &event);
+            break;
+        case CREATE_THREAD_DEBUG_EVENT:
+            if (pause_is_breakin(
+                    (DWORD64)(uintptr_t)event.u.CreateThread.lpStartAddress))
+                dbg->breakin_thread = event.dwThreadId;
+            else
+                add_thread(dbg, event.dwThreadId, event.u.CreateThread.hThread);
+            break;
+        case EXIT_THREAD_DEBUG_EVENT:
+            on_thread_exit(dbg, event.dwThreadId);
+            break;
+        case LOAD_DLL_DEBUG_EVENT:
+            symbols_add_module(dbg->process, event.u.LoadDll.hFile,
+                               (DWORD64)(uintptr_t)event.u.LoadDll.lpBaseOfDll, 0);
+            if (event.u.LoadDll.hFile)
+                CloseHandle(event.u.LoadDll.hFile);
+            break;
+        case UNLOAD_DLL_DEBUG_EVENT:
+            symbols_remove_module(dbg->process,
+                                  (DWORD64)(uintptr_t)event.u.UnloadDll.lpBaseOfDll);
+            break;
+        case OUTPUT_DEBUG_STRING_EVENT:
+            on_debug_string(dbg, &event.u.DebugString);
+            break;
+        case EXCEPTION_DEBUG_EVENT:
+            status = on_exception(dbg, &event);
+            break;
+        case EXIT_PROCESS_DEBUG_EVENT:
+            result = report_exit(event.u.ExitProcess.dwExitCode);
+            exited = 1;
+            break;
+        }
+
+        /* when the user is done, the event stays pending for the code below */
+        if (!dbg->quit)
+            ContinueDebugEvent(event.dwProcessId, event.dwThreadId, status);
     }
+
+    pause_allow(NULL);
+    if (dbg->process) {
+        if (dbg->quit && dbg->detach) {
+            session_detach(dbg, &event, status);
+            if (!dbg->failed)
+                printf("detached: the program runs on\n");
+        } else if (dbg->quit) {
+            session_kill(dbg, &event);
+        }
+        symbols_close(dbg->process);
+    }
+    if (dbg->keep_process) {
+        if (!dbg->detach)
+            WaitForSingleObject(dbg->keep_process, 5000);
+        CloseHandle(dbg->keep_process);
+    }
+    free(dbg->threads);
+    return dbg->failed ? 1 : result;
 }
 
-static void release_program(HANDLE process)
+/* The message Windows has for an error code. */
+static const char *error_text(DWORD error)
 {
-    WaitForSingleObject(process, 5000);
-    CloseHandle(process);
-}
-
-static void report_start_error(const char *command_line, DWORD error)
-{
-    char reason[256] = "";
+    static char reason[256];
+    reason[0] = '\0';
     FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
                    NULL, error, 0, reason, sizeof reason, NULL);
     reason[strcspn(reason, "\r\n")] = '\0';
-    fprintf(stderr, "haltscope: cannot start %s: %s (error %lu)\n",
-            command_line, reason, error);
+    return reason;
 }
 
 int debugger_run(const char *program, char *command_line, int stop_at_start)
@@ -319,75 +441,32 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
     Debugger dbg = { .stop_at_start = stop_at_start };
     STARTUPINFOA startup = { .cb = sizeof startup };
     PROCESS_INFORMATION started;
-    DEBUG_EVENT event;
-    int result = 0;
 
+    pause_setup();
     if (!CreateProcessA(program, command_line, NULL, NULL, TRUE,
                         DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &startup, &started)) {
-        report_start_error(command_line, GetLastError());
+        DWORD error = GetLastError();
+        fprintf(stderr, "haltscope: cannot start %s: %s (error %lu)\n",
+                command_line, error_text(error), error);
         return 1;
     }
     /* the debug events hand us their own process and thread handles */
     CloseHandle(started.hThread);
+    CloseHandle(started.hProcess);
+    return debug_loop(&dbg);
+}
 
-    while (!dbg.quit) {
-        DWORD status = DBG_CONTINUE;
+int debugger_attach(DWORD process_id)
+{
+    Debugger dbg = { .stop_at_start = 1, .attached = 1 };
 
-        if (!WaitForDebugEvent(&event, INFINITE)) {
-            fprintf(stderr, "haltscope: lost the program (error %lu)\n", GetLastError());
-            dbg.failed = 1;
-            break;
-        }
-
-        switch (event.dwDebugEventCode) {
-        case CREATE_PROCESS_DEBUG_EVENT:
-            on_process_start(&dbg, &event);
-            break;
-        case CREATE_THREAD_DEBUG_EVENT:
-            add_thread(&dbg, event.dwThreadId, event.u.CreateThread.hThread);
-            break;
-        case EXIT_THREAD_DEBUG_EVENT:
-            on_thread_exit(&dbg, event.dwThreadId);
-            break;
-        case LOAD_DLL_DEBUG_EVENT:
-            symbols_add_module(dbg.process, event.u.LoadDll.hFile,
-                               (DWORD64)(uintptr_t)event.u.LoadDll.lpBaseOfDll, 0);
-            if (event.u.LoadDll.hFile)
-                CloseHandle(event.u.LoadDll.hFile);
-            break;
-        case UNLOAD_DLL_DEBUG_EVENT:
-            symbols_remove_module(dbg.process,
-                                  (DWORD64)(uintptr_t)event.u.UnloadDll.lpBaseOfDll);
-            break;
-        case OUTPUT_DEBUG_STRING_EVENT:
-            on_debug_string(&dbg, &event.u.DebugString);
-            break;
-        case EXCEPTION_DEBUG_EVENT:
-            status = on_exception(&dbg, &event);
-            break;
-        case EXIT_PROCESS_DEBUG_EVENT:
-            result = (int)event.u.ExitProcess.dwExitCode;
-            if (event.u.ExitProcess.dwExitCode > 0xFFFF)     /* an exception code */
-                printf("program exited with code 0x%08lX\n", event.u.ExitProcess.dwExitCode);
-            else
-                printf("program exited with code %d\n", result);
-            symbols_close(dbg.process);
-            ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
-            release_program(started.hProcess);
-            free(dbg.threads);
-            return result;
-        }
-
-        if (!dbg.quit)
-            ContinueDebugEvent(event.dwProcessId, event.dwThreadId, status);
+    pause_setup();
+    if (!DebugActiveProcess(process_id)) {
+        DWORD error = GetLastError();
+        fprintf(stderr, "haltscope: cannot attach to process %lu: %s (error %lu)\n",
+                process_id, error_text(error), error);
+        return 1;
     }
-
-    /* the user quit, or we cannot debug this program: end it */
-    if (dbg.process)
-        symbols_close(dbg.process);
-    if (dbg.quit && dbg.process)
-        kill_program(&dbg, &event);
-    release_program(started.hProcess);
-    free(dbg.threads);
-    return dbg.failed;
+    DebugSetProcessKillOnExit(FALSE);       /* it must survive us */
+    return debug_loop(&dbg);
 }
