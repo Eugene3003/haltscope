@@ -31,6 +31,7 @@ static const char HELP[] =
     "  bt             show the call stack\n"
     "  t [number]     list the threads, or look at another one\n"
     "  w <where> <b>  write hex bytes into memory\n"
+    "  find <what>    search memory: find \"text\", or find 48 8b ?? 5d\n"
     "  p <expression> show a variable or an expression, for example p list->next\n"
     "  locals [frame] show the arguments and local variables\n"
     "  set <x> <v>    change a variable or a register, for example set count 10\n"
@@ -984,6 +985,8 @@ Action commands_prompt(Debugger *dbg)
             show_locals(dbg, first);
         } else if (strcmp(command, "set") == 0) {
             set_value(dbg, rest);
+        } else if (strcmp(command, "find") == 0) {
+            find_in_memory(dbg, rest);
         } else if (strcmp(command, "lm") == 0) {
             if (first)
                 modules_show(dbg, first, second);

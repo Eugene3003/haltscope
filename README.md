@@ -12,6 +12,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Stepping:** by source line or by instruction, into or over calls, and out of a function
 - **Inspection:** registers, memory, call stack and threads whenever the program is stopped
 - **Variables:** arguments and local variables by name, and expressions such as `list->next->value`, in programs built with `gcc -g -O0`
+- **Searching:** for text or bytes anywhere in the program's memory
 - **Changing things:** set variables and registers, or write into memory
 - **DLLs:** what is loaded, and what each module imports and exports
 - **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
@@ -62,6 +63,7 @@ Commands at the `(hs)` prompt:
 | `t [number]` | list the threads, or look at another one |
 | `lm [dll] [name]` | list the loaded DLLs, or show the imports and exports of one |
 | `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
+| `find <text or bytes> [in <dll>]` | search the program's memory |
 | `set <name> <value>` | change a variable or a register, for example `set count 10` |
 | `restart` | start the program again, keeping breakpoints |
 | `detach` | let the program run on without haltscope |
@@ -123,6 +125,14 @@ Functions are shown as they are written in the source, `geo::Square::area() cons
     (hs) lm kernel32 sleep
 
 `lm` lists the program and its DLLs with where they are loaded. With a name, it shows that module's imports (each function, the address the loader put there and what is at it) and exports (with their numbers, and where forwarded ones lead). A second word shows only names that contain it. All of it is read from the program's memory, so it shows what the program really has at that moment.
+
+## Searching memory
+
+    (hs) find "password"
+    (hs) find 55 48 89 e5 in program
+    (hs) find 4d 5a ?? 00
+
+Text is looked for both as UTF-8 and as the two-byte characters Windows uses (shown with an `L`), with capitals as typed. Bytes are pairs of hex digits, and `??` stands for any byte. Each match says where it is: a module and how far into it, a thread's stack, or other memory. The first 64 are shown; `in <dll>` searches one module only.
 
 ## The window
 

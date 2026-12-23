@@ -42,6 +42,18 @@ void say_error(const char *format, ...)
     va_end(arguments);
 }
 
+/* The encoding of what is typed. */
+unsigned ui_code_page(void)
+{
+    DWORD mode;
+
+    if (frontend)
+        return CP_ACP;                      /* the window's text boxes */
+    if (GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode))
+        return GetConsoleCP();
+    return CP_UTF8;                         /* piped in */
+}
+
 /* The next command, or 0 if there will be none. */
 int ui_read_command(Debugger *dbg, char *line, size_t size)
 {

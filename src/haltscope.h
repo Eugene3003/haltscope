@@ -132,6 +132,7 @@ void ui_use(const Frontend *frontend);
 void say(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
 void say_error(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
 int ui_read_command(Debugger *dbg, char *line, size_t size);
+unsigned ui_code_page(void);    /* the encoding of what is typed */
 void ui_resumed(void);
 
 /* debugger.c */
@@ -270,6 +271,10 @@ void modules_remove(DWORD64 base);
 void modules_clear(void);
 void modules_list(const Debugger *dbg);
 void modules_show(const Debugger *dbg, const char *wanted, const char *filter);
+int modules_range(const char *wanted, DWORD64 *base, DWORD *size);    /* 0: none */
+
+/* find.c: "text" or bytes, then perhaps "in <module>" */
+void find_in_memory(Debugger *dbg, const char *text);
 
 /* rules.c: breakpoints that stop only when something is true, or only print */
 int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t size);

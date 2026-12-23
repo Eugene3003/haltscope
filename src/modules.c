@@ -291,6 +291,17 @@ static const LoadedModule *find_module(const char *typed)
     return NULL;
 }
 
+int modules_range(const char *wanted, DWORD64 *base, DWORD *size)
+{
+    const LoadedModule *module = find_module(wanted);
+
+    if (!module)
+        return 0;
+    *base = module->base;
+    *size = module->size;
+    return 1;
+}
+
 void modules_show(const Debugger *dbg, const char *wanted, const char *filter)
 {
     const LoadedModule *module = find_module(wanted);
