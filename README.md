@@ -1,23 +1,69 @@
 # haltscope
 
-A small, readable debugger for Windows, written in C.
+A small debugger for 64-bit Windows programs, written in C.
 
-**Status:** just started. It does not debug anything yet.
+Run a program under haltscope to see why it crashed, or stop it at a function and look inside.
 
-## Roadmap
+## What it does
 
-1. Start a program and print its debug events
-2. Report crashes with the address and registers
-3. Breakpoints (`int3`)
-4. Single-stepping
-5. Read and display memory
-6. Disassembly
-7. Symbol names
-8. Graphical interface (C++)
+- **Crash report:** what went wrong, where, the registers and the call stack
+- **Breakpoints:** by function name or address
+- **Stepping:** continue, or run one CPU instruction at a time
+- **Inspection:** registers, memory and call stack whenever the program is stopped
+- Shows the program's `OutputDebugString` messages
 
 ## Build
 
-Needs gcc (MSYS2) on Windows.
+With gcc from [MSYS2](https://www.msys2.org/) (UCRT64):
 
-    gcc -Wall -Wextra -o haltscope.exe src/main.c
-    ./haltscope.exe program.exe
+    gcc -O2 -o haltscope.exe src/*.c -ldbghelp
+
+## Use
+
+    haltscope program.exe [arguments]       pause before the program starts
+    haltscope -r program.exe [arguments]    run at once, stop only if it crashes
+
+Commands at the `(hs)` prompt:
+
+| Command | What it does |
+|---|---|
+| `b <where>` | set a breakpoint |
+| `bl` | list breakpoints |
+| `d <number>` | delete a breakpoint |
+| `c` | continue |
+| `s` | step one instruction |
+| `r` | show registers |
+| `x <where> [bytes]` | show memory, for example `x $rsp 32` |
+| `bt` | show the call stack |
+| `q` | end the program and quit |
+| `h` | show help |
+
+`<where>` can be a function name (`main`, `kernel32!Sleep`), a name with an offset (`main+0x10`), a `0x` address or a register (`$rsp`).
+
+## Example
+
+A program that writes through a NULL pointer:
+
+    > haltscope -r crash.exe
+    ...
+    *** crash: access violation (0xC0000005), writing address 0x0
+        at 0x00007ff7c77314dc crash_here+0xc [crash]
+
+    (registers)
+
+    call stack:
+      #0 0x00007ff7c77314dc crash_here+0xc [crash]
+      #1 0x00007ff7c7731521 main+0x3c [crash]
+      ...
+
+## Limits
+
+- 64-bit programs only
+- Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
+- C++ names from g++ are shown mangled
+- No disassembly or source line numbers yet
+- Cannot attach to a running program, follow child processes or pause a running program (Ctrl+C ends both haltscope and the program)
+
+## License
+
+[MIT](LICENSE)
