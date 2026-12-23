@@ -306,9 +306,9 @@ static int remember(Debugger *dbg, const Breakpoint *bp, DWORD thread_id)
 
 /*
  * "watch count", "watch p->x" or "watch 0x1234 4". Returns the number of the new
- * watchpoint, or -1 after saying why not.
+ * watchpoint, or -1 after saying why not. It goes in the slot given, if one is.
  */
-int watch_add(Context *context, const char *text)
+int watch_add(Context *context, const char *text, Breakpoint *slot)
 {
     Debugger *dbg = context->dbg;
     char error[512], copy[512];
@@ -373,7 +373,7 @@ int watch_add(Context *context, const char *text)
         say("the CPU watches %d places at most: delete a watchpoint first\n", SLOTS);
         return -1;
     }
-    Breakpoint *bp = breakpoint_slot(dbg);
+    Breakpoint *bp = slot ? slot : breakpoint_slot(dbg);
     if (!bp) {
         say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
         return -1;
@@ -415,7 +415,13 @@ int watch_add(Context *context, const char *text)
     if (watch->cfa)
         find_guard(dbg, watch);
 
-    *bp = (Breakpoint){ .state = BP_WATCH, .address = address, .watch = watch };
+    /* a local is gone after a restart; a bare address is kept as module+offset */
+    char *where = watch->cfa ? NULL
+                  : raw      ? place_to_remember(dbg, watch->name, address)
+                             : strdup(watch->name);
+    free(bp->where);
+    *bp = (Breakpoint){ .state = BP_WATCH, .address = address, .watch = watch,
+                        .where = where, .watch_size = raw ? size : 0 };
     watch_all_threads(dbg);
     return (int)(bp - dbg->breakpoints) + 1;
 }
@@ -428,13 +434,21 @@ void watch_describe(const Breakpoint *bp, char *text, size_t size)
              watch->size == 1 ? "" : "s", (unsigned long long)bp->address, watch->old_text);
 }
 
-/* Deletes a watchpoint. Also used when the memory it is in goes away. */
-void watch_remove(Debugger *dbg, Breakpoint *bp)
+/* Keeps only how to set the watchpoint again, if it can be done at all. */
+void watch_suspend(Breakpoint *bp)
 {
     free(bp->watch->name);
     free(bp->watch);
     bp->watch = NULL;
-    bp->state = BP_DELETED;
+    bp->state = bp->where ? BP_PENDING_WATCH : BP_DELETED;
+}
+
+/* Deletes a watchpoint. Also used when the memory it is in goes away. */
+void watch_remove(Debugger *dbg, Breakpoint *bp)
+{
+    free(bp->where);
+    bp->where = NULL;
+    watch_suspend(bp);
     watch_all_threads(dbg);
 }
 
@@ -470,7 +484,11 @@ void watch_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
         Breakpoint *bp = &dbg->breakpoints[i];
         if (!is_watch(bp))
             continue;
-        if (bp->address - start < size) {
+        if (bp->address - start < size && bp->where) {
+            say("watchpoint %d waits for its DLL to be loaded again\n", i + 1);
+            watch_suspend(bp);
+            watch_all_threads(dbg);
+        } else if (bp->address - start < size) {
             say("watchpoint %d is gone: its DLL was unloaded\n", i + 1);
             watch_remove(dbg, bp);
         } else if (!bp->watch->raw && bp->watch->value.type.module &&

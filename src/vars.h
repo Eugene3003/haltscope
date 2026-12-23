@@ -85,6 +85,6 @@ int value_write(Context *context, const Value *target, const Value *source,
                 char *error, size_t size);
 
 /* watch.c: "watch total" or "watch 0x1234 4". The new number, or -1. */
-int watch_add(Context *context, const char *text);
+int watch_add(Context *context, const char *text, Breakpoint *slot);   /* NULL: any */
 
 #endif

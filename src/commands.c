@@ -32,6 +32,7 @@ static const char HELP[] =
     "  p <expression> show a variable or an expression, for example p list->next\n"
     "  locals [frame] show the arguments and local variables\n"
     "  set <x> <v>    change a variable or a register, for example set count 10\n"
+    "  restart        end the program and start it again, keeping breakpoints\n"
     "  detach         let the program run on without haltscope\n"
     "  q              end the program and quit (an attached one is let go)\n"
     "  h              show this help\n"
@@ -224,6 +225,14 @@ static void list_breakpoints(Debugger *dbg)
     int shown = 0;
     for (int i = 0; i < MAX_BREAKPOINTS; i++) {
         const Breakpoint *bp = &dbg->breakpoints[i];
+        if (bp->state == BP_PENDING || bp->state == BP_PENDING_WATCH) {
+            char rule[600];
+            rule_describe(bp->rule, rule, sizeof rule);
+            say("  %d  %s%s, waiting%s%s\n", i + 1,
+                bp->state == BP_PENDING_WATCH ? "watch " : "", bp->where,
+                *rule ? ", " : "", rule);
+            shown++;
+        }
         if (bp->state == BP_WATCH) {
             char what[600];
             watch_describe(bp, what, sizeof what);
@@ -514,7 +523,7 @@ static void set_watchpoint(Debugger *dbg, const char *what)
     } else if (!open_context(dbg, -1, &context)) {
         say("cannot read the registers\n");
     } else {
-        int number = watch_add(&context, what);
+        int number = watch_add(&context, what, NULL);
         if (number > 0) {
             watch_describe(&dbg->breakpoints[number - 1], text, sizeof text);
             say("watchpoint %d: %s\n", number, text);
@@ -624,14 +633,133 @@ static DWORD64 skip_prologue(Debugger *dbg, const char *where, DWORD64 address)
 }
 
 /*
+ * What to look up to find a place again in another run of the program, where it
+ * may be loaded somewhere else. A bare address is kept as "@module+offset";
+ * NULL if it is in no module, and so cannot be found again.
+ */
+char *place_to_remember(Debugger *dbg, const char *where, DWORD64 address)
+{
+    const char *colon = strrchr(where, ':');
+    if ((colon && isdigit((unsigned char)colon[1])) ||
+        (*where != '$' && !isdigit((unsigned char)*where)))
+        return strdup(where);       /* a name or a source line: it stays true */
+
+    char module[128], text[160];
+    DWORD64 base;
+    if (!symbols_module_of(dbg->process, address, module, sizeof module, &base))
+        return NULL;
+    snprintf(text, sizeof text, "@%s+0x%llx", module, (unsigned long long)(address - base));
+    return strdup(text);
+}
+
+/* "breakpoint 1 at ...", once it is in. */
+static void say_breakpoint(Debugger *dbg, int number)
+{
+    const Breakpoint *bp = &dbg->breakpoints[number - 1];
+    char text[600];
+    SourceLine source;
+
+    symbols_describe(dbg->process, bp->address, text, sizeof text);
+    say("%s %d at %s", rule_is_log(bp->rule) ? "log point" : "breakpoint", number, text);
+    if (lines_at(dbg->process, bp->address, &source))
+        say(" at %s:%d", source_name(source.file), source.line);
+    rule_describe(bp->rule, text, sizeof text);
+    say("%s%s\n", *text ? ", " : "", text);
+}
+
+/* Where a remembered place is in this run. 0: not there, or not yet. */
+static int find_place(Debugger *dbg, const char *where, DWORD64 *address)
+{
+    if (*where != '@') {
+        if (!parse_address(dbg, where, address))
+            return 0;
+        *address = skip_prologue(dbg, where, *address);
+        return 1;
+    }
+    char module[128];
+    DWORD64 offset;
+    const char *plus = strrchr(where, '+');
+    if (!plus || (size_t)(plus - where) > sizeof module || !parse_number(plus + 1, &offset))
+        return 0;
+    snprintf(module, sizeof module, "%.*s", (int)(plus - where - 1), where + 1);
+    DWORD64 base = symbols_module_base(dbg->process, module);
+    *address = base + offset;
+    return base != 0;
+}
+
+/* A watchpoint waiting: set it if what it names can be had now. */
+static void resolve_watch(Debugger *dbg, DWORD thread_id, int number, int report)
+{
+    Breakpoint *bp = &dbg->breakpoints[number - 1];
+    char text[700], error[512] = "its module is not loaded", described[600];
+    Context context = { .dbg = dbg, .thread = thread_id };
+    DWORD64 address;
+    int ready = 0;
+
+    if (*bp->where == '@') {
+        ready = find_place(dbg, bp->where, &address);
+        snprintf(text, sizeof text, "0x%llx %d", (unsigned long long)address,
+                 bp->watch_size);
+    } else {
+        Value value;
+        if (bp->watch_size)
+            snprintf(text, sizeof text, "%s %d", bp->where, bp->watch_size);
+        else
+            snprintf(text, sizeof text, "%s", bp->where);
+        /* try it quietly first: a variable in a DLL may not be there yet */
+        Expr *expr = expr_parse(bp->where, error, sizeof error);
+        ready = expr && registers_read(dbg, thread_id, &context.registers) &&
+                expr_evaluate(&context, expr, &value, error, sizeof error);
+        expr_free(expr);
+    }
+    if (!ready) {
+        if (report)
+            say("watchpoint %d waits: %s\n", number, error);
+        return;
+    }
+    if (watch_add(&context, text, bp) < 0) {
+        say("watchpoint %d cannot be set again\n", number);
+        free(bp->where);
+        bp->where = NULL;
+        bp->state = BP_DELETED;
+        return;
+    }
+    watch_describe(bp, described, sizeof described);
+    say("watchpoint %d: %s\n", number, described);
+}
+
+/*
+ * Sets the breakpoints and watchpoints that are waiting for their place: at the
+ * start of a restarted program, and when a DLL arrives. With report, says why
+ * one must go on waiting.
+ */
+void commands_resolve_pending(Debugger *dbg, DWORD thread_id, int report)
+{
+    for (int i = 0; i < MAX_BREAKPOINTS; i++) {
+        Breakpoint *bp = &dbg->breakpoints[i];
+        DWORD64 address;
+
+        if (bp->state == BP_PENDING_WATCH) {
+            resolve_watch(dbg, thread_id, i + 1, report);
+        } else if (bp->state != BP_PENDING) {
+            continue;
+        } else if (!find_place(dbg, bp->where, &address)) {
+            if (report)
+                say("breakpoint %d waits: there is no %s yet\n", i + 1, bp->where);
+        } else if (breakpoint_plant_into(dbg, bp, address)) {
+            say_breakpoint(dbg, i + 1);
+        }
+    }
+}
+
+/*
  * "b <where> [if <condition>]" and "log <where> [values] [if <condition>]".
  * Changes the text given.
  */
 static void set_breakpoint(Debugger *dbg, char *where, int is_log)
 {
-    char error[512], text[600];
+    char error[512];
     DWORD64 address;
-    SourceLine source;
     HitRule *rule;
 
     char *rest = where + strcspn(where, " \t");
@@ -657,14 +785,11 @@ static void set_breakpoint(Debugger *dbg, char *where, int is_log)
         rule_free(rule);
         return;
     }
-    dbg->breakpoints[number - 1].rule = rule;
-
-    symbols_describe(dbg->process, address, text, sizeof text);
-    say("%s %d at %s", is_log ? "log point" : "breakpoint", number, text);
-    if (lines_at(dbg->process, address, &source))
-        say(" at %s:%d", source_name(source.file), source.line);
-    rule_describe(rule, text, sizeof text);
-    say("%s%s\n", *text ? ", " : "", text);
+    Breakpoint *bp = &dbg->breakpoints[number - 1];
+    bp->rule = rule;
+    free(bp->where);
+    bp->where = place_to_remember(dbg, where, address);
+    say_breakpoint(dbg, number);
 }
 
 static void show_memory(Debugger *dbg, const char *where, const char *length)
@@ -748,6 +873,10 @@ Action commands_prompt(Debugger *dbg)
             return ACTION_QUIT;
         } else if (strcmp(command, "detach") == 0) {
             return ACTION_DETACH;
+        } else if (strcmp(command, "restart") == 0) {
+            if (!dbg->attached)
+                return ACTION_RESTART;
+            say("haltscope did not start this program, so it cannot start it again\n");
         } else if (is(command, "b", "break")) {
             set_breakpoint(dbg, rest, 0);
         } else if (strcmp(command, "log") == 0) {
@@ -762,7 +891,8 @@ Action commands_prompt(Debugger *dbg)
                 say("usage: d <number from bl>\n");
             else {
                 int watched = number >= 1 && number <= MAX_BREAKPOINTS &&
-                              dbg->breakpoints[number - 1].state == BP_WATCH;
+                              (dbg->breakpoints[number - 1].state == BP_WATCH ||
+                               dbg->breakpoints[number - 1].state == BP_PENDING_WATCH);
                 if (number <= MAX_BREAKPOINTS && breakpoint_delete(dbg, (int)number))
                     say("deleted %s %d\n", watched ? "watchpoint" : "breakpoint",
                         (int)number);

@@ -301,6 +301,38 @@ int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size)
     return 1;
 }
 
+typedef struct {
+    const char *name;
+    DWORD64 base;
+} ModuleSearch;
+
+static BOOL CALLBACK match_module(PCSTR name, DWORD64 base, PVOID context)
+{
+    ModuleSearch *search = context;
+    if (_stricmp(name, search->name) != 0)
+        return TRUE;                    /* go on looking */
+    search->base = base;
+    return FALSE;
+}
+
+DWORD64 symbols_module_base(HANDLE process, const char *name)
+{
+    ModuleSearch search = { name, 0 };
+    SymEnumerateModules64(process, match_module, &search);
+    return search.base;
+}
+
+int symbols_module_of(HANDLE process, DWORD64 address, char *name, size_t size,
+                      DWORD64 *base)
+{
+    IMAGEHLP_MODULE64 module = { .SizeOfStruct = sizeof module };
+    if (!SymGetModuleInfo64(process, address, &module))
+        return 0;
+    snprintf(name, size, "%s", module.ModuleName);
+    *base = module.BaseOfImage;
+    return 1;
+}
+
 /* For example "0x00007ff6a1b21463 main+0x12 [program]" */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size)
 {

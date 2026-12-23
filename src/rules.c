@@ -169,6 +169,11 @@ int rule_parse(const char *text, int is_log, HitRule **out, char *error, size_t 
     return 1;
 }
 
+int rule_is_log(const HitRule *rule)
+{
+    return rule && rule->is_log;
+}
+
 /* For the list of breakpoints: "log x, y if x > 1". */
 void rule_describe(const HitRule *rule, char *text, size_t size)
 {

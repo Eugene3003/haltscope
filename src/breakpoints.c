@@ -4,6 +4,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "haltscope.h"
 
@@ -75,7 +76,8 @@ Breakpoint *breakpoint_slot(Debugger *dbg)
     return NULL;
 }
 
-int breakpoint_add(Debugger *dbg, DWORD64 address)
+/* Puts an int3 at the address and notes it in the slot given. Says why not. */
+int breakpoint_plant_into(Debugger *dbg, Breakpoint *bp, DWORD64 address)
 {
     unsigned char original;
 
@@ -83,33 +85,40 @@ int breakpoint_add(Debugger *dbg, DWORD64 address)
         breakpoint_remove_entry(dbg);       /* this one will stop there */
     if (breakpoint_at(dbg, address)) {
         say("there is already a breakpoint there\n");
-        return -1;
-    }
-    Breakpoint *bp = breakpoint_slot(dbg);
-    if (!bp) {
-        say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
-        return -1;
+        return 0;
     }
     /* writing int3 into data would silently corrupt it */
     if (!is_code(dbg->process, address) ||
         !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)address,
                            &original, 1, NULL)) {
         say("0x%llx is not code\n", (unsigned long long)address);
-        return -1;
+        return 0;
     }
     if (original == INT3) {
         say("there is already an int3 instruction there\n");
-        return -1;
+        return 0;
     }
     if (!write_byte(dbg->process, address, INT3)) {
         say("cannot write at 0x%llx (error %lu)\n",
                (unsigned long long)address, GetLastError());
-        return -1;
+        return 0;
     }
 
     bp->state = BP_SET;
     bp->address = address;
     bp->original = original;
+    return 1;
+}
+
+int breakpoint_add(Debugger *dbg, DWORD64 address)
+{
+    Breakpoint *bp = breakpoint_slot(dbg);
+    if (!bp) {
+        say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
+        return -1;
+    }
+    if (!breakpoint_plant_into(dbg, bp, address))
+        return -1;
     return (int)(bp - dbg->breakpoints) + 1;
 }
 
@@ -178,6 +187,16 @@ void breakpoint_remove_temporary(Debugger *dbg)
     }
 }
 
+/* Frees what a breakpoint owns and marks it deleted. */
+static void discard(Breakpoint *bp)
+{
+    rule_free(bp->rule);
+    bp->rule = NULL;
+    free(bp->where);
+    bp->where = NULL;
+    bp->state = BP_DELETED;
+}
+
 int breakpoint_delete(Debugger *dbg, int number)
 {
     if (number < 1 || number > MAX_BREAKPOINTS)
@@ -188,30 +207,54 @@ int breakpoint_delete(Debugger *dbg, int number)
         watch_remove(dbg, bp);
         return 1;
     }
-    if (bp->state != BP_SET)
+    if (bp->state == BP_SET)
+        breakpoint_lift(dbg, bp);
+    else if (bp->state != BP_PENDING && bp->state != BP_PENDING_WATCH)
         return 0;
-    breakpoint_lift(dbg, bp);
-    bp->state = BP_DELETED;
-    rule_free(bp->rule);
-    bp->rule = NULL;
+    discard(bp);
     return 1;
 }
 
 /*
- * A DLL is leaving the program. Its breakpoints are forgotten, not lifted:
- * there is nothing to write into any more.
+ * A DLL is leaving the program. Its breakpoints wait for it to come back. They
+ * are not lifted: there is nothing to write into any more.
  */
 void breakpoint_forget(Debugger *dbg, DWORD64 start, DWORD64 size)
 {
     watch_forget(dbg, start, size);
     for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
         Breakpoint *bp = &dbg->breakpoints[i];
-        if (is_planted(bp) && bp->address - start < size) {
-            if (bp->state == BP_SET)
-                say("breakpoint %d is gone: its DLL was unloaded\n", i + 1);
+        if (!is_planted(bp) || bp->address - start >= size)
+            continue;
+        if (bp->state != BP_SET) {
             bp->state = BP_DELETED;
-            rule_free(bp->rule);
-            bp->rule = NULL;
+        } else if (bp->where) {
+            bp->state = BP_PENDING;
+            say("breakpoint %d waits for its DLL to be loaded again\n", i + 1);
+        } else {
+            say("breakpoint %d is gone: its DLL was unloaded\n", i + 1);
+            discard(bp);
+        }
+    }
+}
+
+/* The program has ended and will be started again. */
+void breakpoint_restart(Debugger *dbg)
+{
+    for (int i = 0; i < BREAKPOINT_SLOTS; i++) {
+        Breakpoint *bp = &dbg->breakpoints[i];
+        if (bp->state == BP_SET && bp->where) {
+            bp->state = BP_PENDING;
+        } else if (bp->state == BP_SET) {
+            say("breakpoint %d is not kept: its place cannot be found again\n", i + 1);
+            discard(bp);
+        } else if (bp->state == BP_WATCH) {
+            if (!bp->where)
+                say("watchpoint %d is not kept: it was on a local variable, or on "
+                    "memory that will not be there\n", i + 1);
+            watch_suspend(bp);
+        } else if (bp->state == BP_TEMPORARY || bp->state == BP_ENTRY) {
+            bp->state = BP_FREE;
         }
     }
 }
@@ -225,9 +268,9 @@ void breakpoint_remove_all(Debugger *dbg)
             watch_remove(dbg, bp);      /* a trap without us would kill it */
         } else if (is_planted(bp)) {
             breakpoint_lift(dbg, bp);
-            bp->state = BP_DELETED;
-            rule_free(bp->rule);
-            bp->rule = NULL;
+            discard(bp);
+        } else if (bp->state == BP_PENDING || bp->state == BP_PENDING_WATCH) {
+            discard(bp);
         }
     }
 }

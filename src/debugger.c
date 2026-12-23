@@ -39,9 +39,10 @@ static Action prompt(Debugger *dbg)
 /* Is this an answer that ends the session? */
 static int session_over(Debugger *dbg, Action action)
 {
-    if (action != ACTION_QUIT && action != ACTION_DETACH)
+    if (action != ACTION_QUIT && action != ACTION_DETACH && action != ACTION_RESTART)
         return 0;
     dbg->quit = 1;
+    dbg->restart = action == ACTION_RESTART;
     /* a program we did not start is not ours to end */
     dbg->detach = action == ACTION_DETACH || dbg->attached;
     return 1;
@@ -255,6 +256,7 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
         /* Windows raises one breakpoint by itself before the program runs */
         dbg->started = 1;
         breakpoint_add_entry(dbg);
+        commands_resolve_pending(dbg, thread_id, 1);
         if (dbg->stop_at_start) {
             say("paused before the program starts: "
                    "set breakpoints, then type c (h for help)\n");
@@ -455,6 +457,8 @@ static int debug_loop(Debugger *dbg)
                                (DWORD64)(uintptr_t)event.u.LoadDll.lpBaseOfDll, 0);
             if (event.u.LoadDll.hFile)
                 CloseHandle(event.u.LoadDll.hFile);
+            if (dbg->started)
+                commands_resolve_pending(dbg, event.dwThreadId, 0);
             break;
         case UNLOAD_DLL_DEBUG_EVENT: {
             DWORD64 base = (DWORD64)(uintptr_t)event.u.UnloadDll.lpBaseOfDll;
@@ -517,17 +521,28 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
     PROCESS_INFORMATION started;
 
     pause_setup();
-    if (!CreateProcessA(program, command_line, NULL, NULL, TRUE,
-                        DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &startup, &started)) {
-        DWORD error = GetLastError();
-        say_error("haltscope: cannot start %s: %s (error %lu)\n",
-                command_line, error_text(error), error);
-        return 1;
+    for (;;) {
+        if (!CreateProcessA(program, command_line, NULL, NULL, TRUE,
+                            DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &startup, &started)) {
+            DWORD error = GetLastError();
+            say_error("haltscope: cannot start %s: %s (error %lu)\n",
+                    command_line, error_text(error), error);
+            return 1;
+        }
+        /* the debug events hand us their own process and thread handles */
+        CloseHandle(started.hThread);
+        CloseHandle(started.hProcess);
+        int result = debug_loop(&dbg);
+        if (!dbg.restart)
+            return result;
+
+        /* only the breakpoints go on to the next run */
+        say("starting the program again\n");
+        breakpoint_restart(&dbg);
+        Debugger next = { .stop_at_start = stop_at_start };
+        memcpy(next.breakpoints, dbg.breakpoints, sizeof next.breakpoints);
+        dbg = next;
     }
-    /* the debug events hand us their own process and thread handles */
-    CloseHandle(started.hThread);
-    CloseHandle(started.hProcess);
-    return debug_loop(&dbg);
 }
 
 int debugger_attach(DWORD process_id)

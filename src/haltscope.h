@@ -21,7 +21,9 @@ typedef struct {
 } Thread;
 
 typedef enum {
-    BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY, BP_WATCH, BP_ENTRY
+    BP_FREE, BP_SET, BP_DELETED, BP_TEMPORARY, BP_WATCH, BP_ENTRY,
+    BP_PENDING,                 /* waiting for its code to be loaded */
+    BP_PENDING_WATCH            /* the same, for a watchpoint */
 } BreakpointState;
 
 typedef struct HitRule HitRule;        /* rules.c */
@@ -32,6 +34,8 @@ typedef struct {
     unsigned char original;     /* the byte that int3 replaced */
     HitRule *rule;              /* when to stop, what to print; NULL: just stop */
     struct Watch *watch;        /* BP_WATCH: address is data, not code */
+    char *where;                /* how to find the place again, or NULL */
+    int watch_size;             /* bytes, when "where" is a bare address */
 } Breakpoint;
 
 /* What the user asked for at the prompt. */
@@ -43,6 +47,7 @@ typedef enum {
     ACTION_NEXT_INSTRUCTION,
     ACTION_FINISH,              /* until this function returns */
     ACTION_DETACH,              /* let it run on without us */
+    ACTION_RESTART,             /* end it and start it again */
     ACTION_QUIT
 } Action;
 
@@ -104,6 +109,7 @@ typedef struct {
     int crashed;
     int detach;
     int quit;
+    int restart;
     int failed;
 } Debugger;
 
@@ -169,6 +175,8 @@ void plan_cancel(Debugger *dbg);
 int breakpoint_add(Debugger *dbg, DWORD64 address);     /* number, or -1 */
 Breakpoint *breakpoint_slot(Debugger *dbg);             /* a free one, or NULL */
 void breakpoint_add_entry(Debugger *dbg);               /* a stop of our own */
+int breakpoint_plant_into(Debugger *dbg, Breakpoint *bp, DWORD64 address);
+void breakpoint_restart(Debugger *dbg);     /* the program is gone: keep places */
 void breakpoint_remove_entry(Debugger *dbg);
 int breakpoint_add_temporary(Debugger *dbg, DWORD64 address);
 void breakpoint_remove_temporary(Debugger *dbg);
@@ -249,12 +257,16 @@ int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
 DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
 DWORD64 symbols_function_end(DWORD64 address);        /* 0: unknown */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
+DWORD64 symbols_module_base(HANDLE process, const char *name);      /* 0: not in */
+int symbols_module_of(HANDLE process, DWORD64 address, char *name, size_t size,
+                      DWORD64 *base);
 void symbols_close(HANDLE process);
 
 /* rules.c: breakpoints that stop only when something is true, or only print */
 int rule_parse(const char *text, int is_log, HitRule **rule, char *error, size_t size);
 void rule_free(HitRule *rule);
 void rule_describe(const HitRule *rule, char *text, size_t size);
+int rule_is_log(const HitRule *rule);
 int rule_check(Debugger *dbg, DWORD thread_id, int number, const HitRule *rule);
 
 /* watch.c: stop when the program changes a value */
@@ -266,9 +278,12 @@ void watch_remove(Debugger *dbg, Breakpoint *bp);
 void watch_check_scopes(Debugger *dbg);
 void watch_refresh(Debugger *dbg);
 void watch_forget(Debugger *dbg, DWORD64 start, DWORD64 size);
+void watch_suspend(Breakpoint *bp);         /* keep only how to set it again */
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);
+char *place_to_remember(Debugger *dbg, const char *where, DWORD64 address);
+void commands_resolve_pending(Debugger *dbg, DWORD thread_id, int report);
 int parse_address(Debugger *dbg, const char *text, DWORD64 *address);
 void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp);
 void print_location(Debugger *dbg, DWORD64 address);

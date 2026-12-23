@@ -61,6 +61,7 @@ Commands at the `(hs)` prompt:
 | `t [number]` | list the threads, or look at another one |
 | `w <where> <bytes>` | write hex bytes into memory, for example `w $rsp 41 42` |
 | `set <name> <value>` | change a variable or a register, for example `set count 10` |
+| `restart` | start the program again, keeping breakpoints |
 | `detach` | let the program run on without haltscope |
 | `q` | end the program and quit (an attached one is let go instead) |
 | `h` | show help |
@@ -95,6 +96,10 @@ It looks in the current function first, then at globals. `set` changes a variabl
     log 2: i = 4, sum = 20
 
 A condition is any expression `p` takes. A log point prints its values each time the program passes, and lets it run on; text in quotes is printed as it is, and without values it says where it is.
+
+## Starting again
+
+`restart` ends the program and starts it once more with the same arguments. Breakpoints, log points and watches on globals are set again, with names and source lines looked up anew; a watch on a local variable is dropped. A breakpoint in a DLL waits until that DLL is loaded, both after a restart and when the program unloads it.
 
 ## Watchpoints
 
