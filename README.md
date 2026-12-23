@@ -118,7 +118,7 @@ Functions are shown as they are written in the source, `geo::Square::area() cons
 
 ## Starting again
 
-`restart` ends the program and starts it once more with the same arguments. Breakpoints, log points and watches on globals are set again, with names and source lines looked up anew; a watch on a local variable is dropped. A breakpoint in a DLL waits until that DLL is loaded, both after a restart and when the program unloads it.
+`restart` ends the program and starts it once more with the same arguments. Breakpoints, log points and watches on globals are set again, with names and source lines looked up anew; a watch on a local variable is dropped. A breakpoint in a DLL waits until that DLL is loaded, both after a restart and when the program unloads it. It works while the program is still there, at a breakpoint or a crash for example; once the program has exited, the session is over.
 
 ## Watchpoints
 
