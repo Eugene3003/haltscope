@@ -13,7 +13,8 @@
 #include "dwarf.h"
 #include <dbghelp.h>        /* needs windows.h first, from dwarf.h */
 
-#define NAME_SIZE 128
+#define NAME_SIZE 4096           /* C++ templates make very long names */
+#define LONG_NAME 100            /* shown shortened beyond this */
 #define MAX_FILE_SIZE (512u * 1024u * 1024u)
 
 typedef struct {
@@ -21,7 +22,7 @@ typedef struct {
     DWORD64 end;            /* end of the section the function lives in */
     DWORD64 module;         /* base of the program or DLL */
     int is_program;         /* from the program itself, not from a DLL */
-    char name[NAME_SIZE];
+    char *name;
 } Symbol;
 
 static Symbol *symbols;     /* functions, sorted by address */
@@ -55,6 +56,25 @@ static Symbol *new_symbol(void)
     return &symbols[symbol_count];
 }
 
+/*
+ * C++ names are stored coded, "_ZN3geo6Square4areaEv". The C++ library that we
+ * link for the window can decode them.
+ */
+extern char *__cxa_demangle(const char *coded, char *buffer, size_t *length, int *status);
+
+/* A copy of the name, decoded if it is a C++ one. The caller frees it. */
+static char *readable_name(const char *coded)
+{
+    if (coded[0] == '_' && coded[1] == 'Z') {
+        int status = -1;
+        char *plain = __cxa_demangle(coded, NULL, NULL, &status);
+        if (plain && !status)
+            return plain;
+        free(plain);
+    }
+    return strdup(coded);
+}
+
 /* 32-bit symbols: "_main", or "_Sleep@4" and "@fast@8" for other calls. */
 static void undecorate(char *name)
 {
@@ -82,26 +102,29 @@ static void add_symbol_table(const PeFile *pe, DWORD64 base, int is_program)
         Symbol *symbol = new_symbol();
         if (!symbol)
             break;
+        char coded[NAME_SIZE];
         if (raw.N.Name.Short) {
-            memcpy(symbol->name, raw.N.ShortName, 8);
-            symbol->name[8] = '\0';
+            memcpy(coded, raw.N.ShortName, 8);
+            coded[8] = '\0';
         } else {
             size_t offset = raw.N.Name.Long;
             if (offset >= pe->strings_size)
                 continue;
             size_t length = strnlen(pe->strings + offset, pe->strings_size - offset);
-            if (length >= NAME_SIZE)
-                length = NAME_SIZE - 1;
-            memcpy(symbol->name, pe->strings + offset, length);
-            symbol->name[length] = '\0';
+            if (length >= sizeof coded)
+                length = sizeof coded - 1;
+            memcpy(coded, pe->strings + offset, length);
+            coded[length] = '\0';
         }
         if (pe->bits == 32)
-            undecorate(symbol->name);
+            undecorate(coded);
         symbol->start = base + section.VirtualAddress + raw.Value;
         symbol->end = base + section.VirtualAddress + section.Misc.VirtualSize;
         symbol->module = base;
         symbol->is_program = is_program;
-        symbol_count++;
+        symbol->name = readable_name(coded);
+        if (symbol->name)
+            symbol_count++;
     }
     if (symbol_count)
         qsort(symbols, symbol_count, sizeof *symbols, by_address);
@@ -225,9 +248,12 @@ DWORD64 symbols_module_size(HANDLE process, DWORD64 base)
 void symbols_remove_module(HANDLE process, DWORD64 base)
 {
     size_t kept = 0;
-    for (size_t i = 0; i < symbol_count; i++)
+    for (size_t i = 0; i < symbol_count; i++) {
         if (symbols[i].module != base)
             symbols[kept++] = symbols[i];
+        else
+            free(symbols[i].name);
+    }
     symbol_count = kept;
     lines_remove(base);
     debuginfo_remove(base);
@@ -237,6 +263,8 @@ void symbols_remove_module(HANDLE process, DWORD64 base)
 void symbols_close(HANDLE process)
 {
     SymCleanup(process);
+    for (size_t i = 0; i < symbol_count; i++)
+        free(symbols[i].name);
     free(symbols);
     symbols = NULL;
     symbol_count = symbol_capacity = 0;
@@ -246,17 +274,149 @@ void symbols_close(HANDLE process)
 
 /* ---- lookups ---------------------------------------------------------- */
 
-int symbols_find(HANDLE process, const char *name, DWORD64 *address)
+/* Where "operator" stands in a name, or NULL. */
+static char *find_operator(char *name)
 {
-    /* the program's own functions win over DLL functions of the same name */
-    for (int want_program = 1; want_program >= 0; want_program--) {
-        for (size_t i = 0; i < symbol_count; i++) {
-            if (symbols[i].is_program == want_program && strcmp(symbols[i].name, name) == 0) {
-                *address = symbols[i].start;
-                return 1;
+    for (char *at = name; (at = strstr(at, "operator")) != NULL; at += 8)
+        if (at == name || at[-1] == ':' || at[-1] == ' ')
+            return at;
+    return NULL;
+}
+
+/* "int geo::larger<int>(int, int) const" becomes "geo::larger<int>". */
+static void strip_signature(char *name)
+{
+    size_t length = strlen(name);
+    static const char *const after[] = { " const", " volatile", " &&", " &" };
+
+    for (size_t i = 0; i < sizeof after / sizeof *after;) {
+        size_t n = strlen(after[i]);
+        if (length >= n && strcmp(name + length - n, after[i]) == 0) {
+            length -= n;
+            name[length] = '\0';
+            i = 0;
+        } else {
+            i++;
+        }
+    }
+    if (length && name[length - 1] == ')') {              /* the parameters */
+        int depth = 0;
+        for (size_t i = length; i-- > 0;) {
+            if (name[i] == ')') {
+                depth++;
+            } else if (name[i] == '(' && --depth == 0) {
+                name[i] = '\0';
+                break;
             }
         }
     }
+
+    /* a return type, as template functions have: up to the last space */
+    const char *op = find_operator(name);
+    size_t end = op ? (size_t)(op - name) : strlen(name), from = 0;
+    int depth = 0;
+    for (size_t i = 0; i < end; i++) {
+        if (strchr("<([{", name[i]))
+            depth++;
+        else if (strchr(">)]}", name[i]))
+            depth--;
+        else if (name[i] == ' ' && !depth)
+            from = i + 1;
+    }
+    memmove(name, name + from, strlen(name + from) + 1);
+}
+
+/* "geo::Box<int>::get" becomes "geo::Box::get". */
+static void strip_templates(char *name)
+{
+    char *out = name;
+    int depth = 0;
+
+    for (const char *in = name; *in;) {
+        if (!depth && strncmp(in, "operator", 8) == 0) {   /* < is part of it */
+            size_t n = 8 + strspn(in + 8, "<>=-+*/%^&|!~,");
+            memmove(out, in, n);
+            out += n;
+            in += n;
+            continue;
+        }
+        if (*in == '<')
+            depth++;
+        else if (*in == '>' && depth)
+            depth--;
+        else if (!depth)
+            *out++ = *in;
+        in++;
+    }
+    while (out > name && out[-1] == ' ')
+        out--;
+    *out = '\0';
+}
+
+/* Is "typed" the last part of the name, after some "::"? */
+static int ends_in_scope(const char *name, const char *typed)
+{
+    size_t length = strlen(name), n = strlen(typed);
+    return length > n + 2 && strcmp(name + length - n, typed) == 0 &&
+           strncmp(name + length - n - 2, "::", 2) == 0;
+}
+
+/* How well a function's name answers to what was typed. 0: not at all. */
+static int name_rank(const char *name, const char *typed)
+{
+    if (strcmp(name, typed) == 0)
+        return 5;
+    if (!strpbrk(name, "(<:") || strstr(name, " [clone "))
+        return 0;                       /* a C name must be typed as it is */
+
+    char plain[NAME_SIZE];
+    snprintf(plain, sizeof plain, "%s", name);
+    strip_signature(plain);
+    if (strcmp(plain, typed) == 0)
+        return 4;
+    if (ends_in_scope(plain, typed))
+        return 3;
+    strip_templates(plain);
+    if (strcmp(plain, typed) == 0)
+        return 2;
+    return ends_in_scope(plain, typed);
+}
+
+/*
+ * The functions a name stands for: in C++ there may be several. Only the best
+ * matches count, and the program's own win over those of DLLs. Returns how many
+ * there are, which may be more than were stored.
+ */
+int symbols_find_all(HANDLE process, const char *name, DWORD64 *addresses, int max)
+{
+    char *typed = readable_name(name);  /* a coded name may be typed too */
+
+    for (int want_program = 1; typed && want_program >= 0; want_program--) {
+        int best = 0, count = 0;
+        DWORD64 last = 0;
+        for (size_t i = 0; i < symbol_count; i++) {     /* in address order */
+            if (symbols[i].is_program != want_program)
+                continue;
+            int rank = name_rank(symbols[i].name, typed);
+            if (!rank || rank < best)
+                continue;
+            if (rank > best) {
+                best = rank;
+                count = 0;
+            } else if (symbols[i].start == last) {
+                continue;               /* two names for one function */
+            }
+            last = symbols[i].start;
+            if (count < max)
+                addresses[count] = last;
+            count++;
+        }
+        if (count) {
+            free(typed);
+            return count;
+        }
+    }
+    free(typed);
 
     /* DbgHelp takes these for wildcards, and a row of them hangs it */
     if (strpbrk(name, "*#"))
@@ -267,8 +427,56 @@ int symbols_find(HANDLE process, const char *name, DWORD64 *address)
     found.info.MaxNameLen = 255;
     if (!SymFromName(process, name, &found.info))
         return 0;
-    *address = found.info.Address;
+    addresses[0] = found.info.Address;
     return 1;
+}
+
+int symbols_find(HANDLE process, const char *name, DWORD64 *address)
+{
+    return symbols_find_all(process, name, address, 1) > 0;
+}
+
+/*
+ * A long template name is shortened for reading, to "std::vector<...>::size".
+ * The whole one stays for looking up.
+ */
+static void shorten(const char *name, char *out, size_t size)
+{
+    if (strlen(name) <= LONG_NAME) {
+        snprintf(out, size, "%s", name);
+        return;
+    }
+    size_t used = 0;
+    int depth = 0;
+    for (const char *in = name; *in && used + 32 < size;) {
+        if (!depth && strncmp(in, "operator", 8) == 0) {   /* < is part of it */
+            size_t n = 8 + strspn(in + 8, "<>=-+*/%^&|!~,");
+            n = n < 24 ? n : 24;
+            memcpy(out + used, in, n);
+            used += n;
+            in += n;
+            continue;
+        }
+        if (*in == '<') {
+            if (!depth++) {
+                memcpy(out + used, "<...>", 5);
+                used += 5;
+            }
+        } else if (*in == '>' && depth) {
+            depth--;
+        } else if (!depth) {
+            out[used++] = *in;
+        }
+        in++;
+    }
+    out[used] = '\0';
+}
+
+/* The whole name of the function an address is in, or NULL. */
+const char *symbols_function_name(DWORD64 address)
+{
+    const Symbol *symbol = symbol_containing(address);
+    return symbol ? symbol->name : NULL;
 }
 
 /*
@@ -279,10 +487,10 @@ int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size)
 {
     const Symbol *own = symbol_containing(address);
     if (own) {
-        if (address == own->start)
-            snprintf(name, size, "%s", own->name);
-        else
-            snprintf(name, size, "%s+0x%llx", own->name,
+        shorten(own->name, name, size);
+        size_t used = strlen(name);
+        if (address != own->start && used < size)
+            snprintf(name + used, size - used, "+0x%llx",
                      (unsigned long long)(address - own->start));
         return 1;
     }
@@ -343,8 +551,10 @@ void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size)
 
     const Symbol *own = symbol_containing(address);
     if (own) {
+        char name[512];
+        shorten(own->name, name, sizeof name);
         snprintf(text, size, "0x%0*llx %s+0x%llx [%s]", digits, (unsigned long long)address,
-                 own->name, (unsigned long long)(address - own->start), module_name);
+                 name, (unsigned long long)(address - own->start), module_name);
         return;
     }
 

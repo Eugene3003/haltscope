@@ -97,6 +97,10 @@ It looks in the current function first, then at globals. `set` changes a variabl
 
 A condition is any expression `p` takes. A log point prints its values each time the program passes, and lets it run on; text in quotes is printed as it is, and without values it says where it is.
 
+## C++ names
+
+Functions are shown as they are written in the source, `geo::Square::area() const`, and can be typed in full or in part: `b area` puts a breakpoint on every function called `area`, `b Square::area` only on that one. Very long template names are shortened to `std::vector<...>::size`.
+
 ## Starting again
 
 `restart` ends the program and starts it once more with the same arguments. Breakpoints, log points and watches on globals are set again, with names and source lines looked up anew; a watch on a local variable is dropped. A breakpoint in a DLL waits until that DLL is loaded, both after a restart and when the program unloads it.

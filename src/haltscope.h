@@ -253,6 +253,8 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
 void symbols_remove_module(HANDLE process, DWORD64 base);
 DWORD64 symbols_module_size(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
+int symbols_find_all(HANDLE process, const char *name, DWORD64 *addresses, int max);
+const char *symbols_function_name(DWORD64 address);   /* NULL: unknown */
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
 DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
 DWORD64 symbols_function_end(DWORD64 address);        /* 0: unknown */

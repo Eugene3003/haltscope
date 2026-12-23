@@ -11,6 +11,8 @@
 #define MAX_FRAMES 64
 #define MAX_LISTING 500
 
+#define MAX_SAME_NAME 8         /* functions one "b name" puts breakpoints on */
+
 static const char HELP[] =
     "  b <where>      set a breakpoint: name, name+offset, file.c:line or 0x address\n"
     "                 \"b <where> if i > 3\" stops only when that is true\n"
@@ -85,9 +87,11 @@ static int parse_line_address(Debugger *dbg, const char *text, const char *colon
 /* "main", "main+0x10", "file.c:12", "0x7ff6a1b21000" or "$rsp+8" */
 int parse_address(Debugger *dbg, const char *text, DWORD64 *address)
 {
-    char name[256];
+    char name[4096];            /* a C++ template name can be very long */
     DWORD64 offset = 0;
-    const char *plus = strchr(text, '+');
+    const char *plus = strrchr(text, '+');
+    if (plus && !isdigit((unsigned char)plus[1]))
+        plus = NULL;                /* part of a name, as in operator+ */
     size_t length = plus ? (size_t)(plus - text) : strlen(text);
     int found;
 
@@ -616,7 +620,9 @@ static int is_move(const char *command, Action *action)
 static DWORD64 skip_prologue(Debugger *dbg, const char *where, DWORD64 address)
 {
     const char *colon = strrchr(where, ':');
-    if (!(isalpha((unsigned char)*where) || *where == '_') || strchr(where, '+') ||
+    const char *plus = strrchr(where, '+');
+    if (*where == '$' || *where == '@' || isdigit((unsigned char)*where) ||
+        (plus && isdigit((unsigned char)plus[1])) ||
         (colon && isdigit((unsigned char)colon[1])) ||
         symbols_function_start(address) != address)
         return address;
@@ -752,31 +758,15 @@ void commands_resolve_pending(Debugger *dbg, DWORD thread_id, int report)
     }
 }
 
-/*
- * "b <where> [if <condition>]" and "log <where> [values] [if <condition>]".
- * Changes the text given.
- */
-static void set_breakpoint(Debugger *dbg, char *where, int is_log)
+/* One breakpoint, to be found again by "where". "rest" is what follows it. */
+static void add_breakpoint(Debugger *dbg, const char *where, DWORD64 address,
+                           const char *rest, int is_log)
 {
     char error[512];
-    DWORD64 address;
     HitRule *rule;
 
-    char *rest = where + strcspn(where, " \t");
-    if (*rest)
-        *rest++ = '\0';
-    if (!*where) {
-        say(is_log ? "usage: log <where> [value, ...] [if <condition>]\n"
-                   : "usage: b <name or address> [if <condition>]\n");
-        return;
-    }
     if (!rule_parse(rest, is_log, &rule, error, sizeof error)) {
         say("%s\n", error);
-        return;
-    }
-    if (!parse_address(dbg, where, &address)) {
-        say("unknown name or address: %s\n", where);
-        rule_free(rule);
         return;
     }
     address = skip_prologue(dbg, where, address);
@@ -790,6 +780,78 @@ static void set_breakpoint(Debugger *dbg, char *where, int is_log)
     free(bp->where);
     bp->where = place_to_remember(dbg, where, address);
     say_breakpoint(dbg, number);
+}
+
+/*
+ * Where the place ends in "b <place> if ...": at the first space, but not at one
+ * inside the <> or () of a C++ name, or in "operator new".
+ */
+static char *end_of_place(char *text)
+{
+    int depth = 0;
+    char *at = text;
+
+    while (*at && (depth > 0 || !isspace((unsigned char)*at))) {
+        if ((at == text || at[-1] == ':') && strncmp(at, "operator", 8) == 0 &&
+            !isalnum((unsigned char)at[8]) && at[8] != '_') {
+            at += 8;
+            size_t signs = strspn(at, "<>=-+*/%^&|!~,");
+            at += signs;                            /* operator<< and friends */
+            if (strncmp(at, "()", 2) == 0) {
+                at += 2;
+            } else if (!signs) {        /* "operator new", "operator bool" */
+                char *word = at + strspn(at, " ");
+                if (word != at && *word && strncmp(word, "if ", 3) != 0)
+                    at = word;
+            }
+            continue;
+        }
+        if (*at == '<' || *at == '(')
+            depth++;
+        else if ((*at == '>' || *at == ')') && depth > 0)
+            depth--;
+        at++;
+    }
+    return at;
+}
+
+/*
+ * "b <where> [if <condition>]" and "log <where> [values] [if <condition>]".
+ * Changes the text given. A C++ name may stand for several functions: each gets
+ * its own breakpoint.
+ */
+static void set_breakpoint(Debugger *dbg, char *where, int is_log)
+{
+    DWORD64 address, found[MAX_SAME_NAME];
+    int count = 0;
+
+    char *rest = end_of_place(where);
+    if (*rest)
+        *rest++ = '\0';
+    if (!*where) {
+        say(is_log ? "usage: log <where> [value, ...] [if <condition>]\n"
+                   : "usage: b <name or address> [if <condition>]\n");
+        return;
+    }
+    const char *colon = strrchr(where, ':'), *plus = strrchr(where, '+');
+    if (*where != '$' && !isdigit((unsigned char)*where) &&
+        !(colon && isdigit((unsigned char)colon[1])) &&
+        !(plus && isdigit((unsigned char)plus[1])))
+        count = symbols_find_all(dbg->process, where, found, MAX_SAME_NAME);
+
+    if (count > 1) {
+        for (int i = 0; i < count && i < MAX_SAME_NAME; i++) {
+            const char *whole = symbols_function_name(found[i]);
+            add_breakpoint(dbg, whole ? whole : where, found[i], rest, is_log);
+        }
+        if (count > MAX_SAME_NAME)
+            say("%d functions answer to %s; only the first %d got a breakpoint\n", count,
+                where, MAX_SAME_NAME);
+    } else if (!parse_address(dbg, where, &address)) {
+        say("unknown name or address: %s\n", where);
+    } else {
+        add_breakpoint(dbg, where, address, rest, is_log);
+    }
 }
 
 static void show_memory(Debugger *dbg, const char *where, const char *length)
