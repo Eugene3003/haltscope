@@ -112,7 +112,7 @@ int plan_start(Debugger *dbg, DWORD thread_id, Action action)
         DWORD64 frames[2];
         if (stack_addresses(dbg, thread_id, frames, 2) < 2 ||
             !breakpoint_add_temporary(dbg, frames[1])) {
-            printf("cannot find where this function returns to\n");
+            say("cannot find where this function returns to\n");
             return 0;
         }
         plan->kind = PLAN_FINISH;
@@ -190,7 +190,7 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
     case PLAN_OVER_INSTRUCTION:
         return 1;
     case PLAN_FINISH:
-        printf("returned: %s = 0x%llx (%lld)\n", dbg->bits == 64 ? "rax" : "eax",
+        say("returned: %s = 0x%llx (%lld)\n", dbg->bits == 64 ? "rax" : "eax",
                (unsigned long long)registers.general[REG_AX],
                dbg->bits == 64 ? (long long)registers.general[REG_AX]
                                : (long long)(int)registers.general[REG_AX]);
@@ -206,7 +206,7 @@ int plan_advance(Debugger *dbg, DWORD thread_id, DWORD64 address)
         return 1;
     }
     if (++plan->steps > MAX_LINE_STEPS) {
-        printf("still on the same line after %d instructions\n", MAX_LINE_STEPS);
+        say("still on the same line after %d instructions\n", MAX_LINE_STEPS);
         return 1;
     }
 

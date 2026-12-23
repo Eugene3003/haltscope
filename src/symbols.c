@@ -159,10 +159,10 @@ static DWORD module_size(HANDLE process, DWORD64 base)
     return nt.OptionalHeader.SizeOfImage;
 }
 
-int symbols_starts_function(DWORD64 address)
+DWORD64 symbols_function_start(DWORD64 address)
 {
     const Symbol *symbol = symbol_containing(address);
-    return symbol && symbol->start == address;
+    return symbol ? symbol->start : 0;
 }
 
 void symbols_init(HANDLE process, int bits)

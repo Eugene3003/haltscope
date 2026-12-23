@@ -129,19 +129,19 @@ static void report_crash(Debugger *dbg, const EXCEPTION_RECORD *record)
 {
     DWORD code = record->ExceptionCode;
 
-    printf("\n*** crash: %s (0x%08lX)", exception_name(code), code);
+    say("\n*** crash: %s (0x%08lX)", exception_name(code), code);
     if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
         ULONG_PTR kind = record->ExceptionInformation[0];
-        printf(", %s address 0x%llx",
+        say(", %s address 0x%llx",
                kind == 1 ? "writing" : kind == 8 ? "running code at" : "reading",
                (unsigned long long)record->ExceptionInformation[1]);
     }
 
-    printf("\n    at ");
+    say("\n    at ");
     print_location(dbg, (DWORD64)(uintptr_t)record->ExceptionAddress);
-    printf("\n");
+    say("\n");
     print_registers(dbg);
-    printf("\ncall stack:\n");
+    say("\ncall stack:\n");
     print_stack(dbg);
 }
 
@@ -165,11 +165,11 @@ static void on_breakin(Debugger *dbg)
     /* show the oldest thread, which is normally the main one */
     DWORD shown = dbg->threads[0].id;
     dbg->current_thread = shown;
-    printf("%s in thread %d: ", why, dbg->threads[0].number);
+    say("%s in thread %d: ", why, dbg->threads[0].number);
     if (registers_read(dbg, shown, &registers))
         print_location(dbg, registers.ip);
     else
-        printf("\n");
+        say("\n");
     stop_and_prompt(dbg, shown);
 }
 
@@ -208,7 +208,7 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
         /* Windows raises one breakpoint by itself before the program runs */
         dbg->started = 1;
         if (dbg->stop_at_start) {
-            printf("paused before the program starts: "
+            say("paused before the program starts: "
                    "set breakpoints, then type c (h for help)\n");
             stop_and_prompt(dbg, thread_id);
         } else {
@@ -219,7 +219,7 @@ static void on_breakpoint(Debugger *dbg, DWORD thread_id, DWORD64 address)
         set_instruction_pointer(dbg, thread_id, address);
     } else {
         dbg->current_thread = thread_id;
-        printf("the program ran its own int3 at ");
+        say("the program ran its own int3 at ");
         print_location(dbg, address);
         stop_and_prompt(dbg, thread_id);
     }
@@ -273,12 +273,12 @@ static DWORD on_exception(Debugger *dbg, const DEBUG_EVENT *event)
         /* the program may handle this itself, so hand it over */
         if (is_fault(record->ExceptionCode)) {
             symbols_describe(dbg->process, address, where, sizeof where);
-            printf("first-chance %s at %s (passed to the program)\n",
+            say("first-chance %s at %s (passed to the program)\n",
                    exception_name(record->ExceptionCode), where);
         }
         if (step_failed) {
             plan_cancel(dbg);
-            printf("the step is over: the program handles the exception and runs on\n");
+            say("the step is over: the program handles the exception and runs on\n");
         }
         return DBG_EXCEPTION_NOT_HANDLED;
     }
@@ -335,7 +335,7 @@ static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)
         length = sizeof text - 1;
     if (ReadProcessMemory(dbg->process, info->lpDebugStringData, text, length, NULL)) {
         size_t end = strlen(text);
-        printf("debug output: %s%s", text, end && text[end - 1] == '\n' ? "" : "\n");
+        say("debug output: %s%s", text, end && text[end - 1] == '\n' ? "" : "\n");
     }
 }
 
@@ -344,9 +344,9 @@ static void on_debug_string(Debugger *dbg, const OUTPUT_DEBUG_STRING_INFO *info)
 static int report_exit(DWORD code)
 {
     if (code > 0xFFFF)                  /* an exception code */
-        printf("program exited with code 0x%08lX\n", code);
+        say("program exited with code 0x%08lX\n", code);
     else
-        printf("program exited with code %lu\n", code);
+        say("program exited with code %lu\n", code);
     return (int)code;
 }
 
@@ -359,7 +359,7 @@ static int debug_loop(Debugger *dbg)
 
     while (!exited && !dbg->quit) {
         if (!WaitForDebugEvent(&event, INFINITE)) {
-            fprintf(stderr, "haltscope: lost the program (error %lu)\n", GetLastError());
+            say_error("haltscope: lost the program (error %lu)\n", GetLastError());
             dbg->failed = 1;
             break;
         }
@@ -411,7 +411,7 @@ static int debug_loop(Debugger *dbg)
         if (dbg->quit && dbg->detach) {
             session_detach(dbg, &event, status);
             if (!dbg->failed)
-                printf("detached: the program runs on\n");
+                say("detached: the program runs on\n");
         } else if (dbg->quit) {
             session_kill(dbg, &event);
         }
@@ -447,7 +447,7 @@ int debugger_run(const char *program, char *command_line, int stop_at_start)
     if (!CreateProcessA(program, command_line, NULL, NULL, TRUE,
                         DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &startup, &started)) {
         DWORD error = GetLastError();
-        fprintf(stderr, "haltscope: cannot start %s: %s (error %lu)\n",
+        say_error("haltscope: cannot start %s: %s (error %lu)\n",
                 command_line, error_text(error), error);
         return 1;
     }
@@ -464,7 +464,7 @@ int debugger_attach(DWORD process_id)
     pause_setup();
     if (!DebugActiveProcess(process_id)) {
         DWORD error = GetLastError();
-        fprintf(stderr, "haltscope: cannot attach to process %lu: %s (error %lu)\n",
+        say_error("haltscope: cannot attach to process %lu: %s (error %lu)\n",
                 process_id, error_text(error), error);
         return 1;
     }

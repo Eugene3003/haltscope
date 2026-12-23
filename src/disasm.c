@@ -153,11 +153,11 @@ void disasm_print(Debugger *dbg, DWORD64 address, int count)
         char name[256] = "";
 
         if (!disasm_at(dbg, address, &insn)) {
-            printf("cannot disassemble at 0x%llx\n", (unsigned long long)address);
+            say("cannot disassemble at 0x%llx\n", (unsigned long long)address);
             return;
         }
         symbols_name(dbg->process, address, name, sizeof name);
-        printf("%c%s 0x%0*llx  %-22s %s\n",
+        say("%c%s 0x%0*llx  %-22s %s\n",
                breakpoint_at(dbg, address) ? '*' : ' ',
                known && registers.ip == address ? "->" : "  ",
                dbg->bits / 4, (unsigned long long)address, name, insn.text);

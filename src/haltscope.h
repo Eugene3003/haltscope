@@ -103,6 +103,19 @@ typedef struct {
     DWORD64 general[16];
 } Registers;
 
+/* ui.c: the console, or the window in its place */
+typedef struct {
+    void (*write)(const char *text);
+    int (*read)(Debugger *dbg, char *line, size_t size);    /* 0: no more */
+    void (*resumed)(void);
+} Frontend;
+
+void ui_use(const Frontend *frontend);
+void say(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
+void say_error(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
+int ui_read_command(Debugger *dbg, char *line, size_t size);
+void ui_resumed(void);
+
 /* debugger.c */
 int debugger_run(const char *program, char *command_line, int stop_at_start);
 int debugger_attach(DWORD process_id);
@@ -112,6 +125,7 @@ void pause_setup(void);
 void pause_allow(HANDLE process);
 int pause_was_requested(void);
 int pause_key_pressed(void);
+void pause_now(void);
 int pause_is_breakin(DWORD64 thread_start);
 void session_detach(Debugger *dbg, DEBUG_EVENT *event, DWORD status);
 void session_kill(Debugger *dbg, DEBUG_EVENT *event);
@@ -124,6 +138,8 @@ void suspend_other_threads(Debugger *dbg, DWORD keep);
 void resume_threads(Debugger *dbg);
 int registers_read(Debugger *dbg, DWORD thread_id, Registers *registers);
 int registers_write(Debugger *dbg, DWORD thread_id, const Registers *registers);
+const char *register_name(int bits, int index);
+DWORD64 *register_slot(Registers *registers, const char *name, int bits);
 void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address);
 int stack_addresses(Debugger *dbg, DWORD thread_id, DWORD64 *addresses, int max);
 int memory_write(Debugger *dbg, DWORD64 address, const unsigned char *bytes, size_t size);
@@ -199,6 +215,7 @@ int lines_find(HANDLE process, const char *file, int line, DWORD64 *address,
 /* source.c */
 void source_set_program(const char *path);
 const char *source_name(const char *path);
+int source_resolve(const char *path, char *found, size_t size);
 int source_exists(const char *path);
 int source_read_line(const char *path, int number, char *text, size_t size);
 int source_list(const char *path, int first, int last, int current);
@@ -209,12 +226,13 @@ void symbols_add_module(HANDLE process, HANDLE file, DWORD64 base, int is_progra
 void symbols_remove_module(HANDLE process, DWORD64 base);
 int symbols_find(HANDLE process, const char *name, DWORD64 *address);
 int symbols_name(HANDLE process, DWORD64 address, char *name, size_t size);
-int symbols_starts_function(DWORD64 address);
+DWORD64 symbols_function_start(DWORD64 address);      /* 0: unknown */
 void symbols_describe(HANDLE process, DWORD64 address, char *text, size_t size);
 void symbols_close(HANDLE process);
 
 /* commands.c */
 Action commands_prompt(Debugger *dbg);
+int parse_address(Debugger *dbg, const char *text, DWORD64 *address);
 void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp);
 void print_location(Debugger *dbg, DWORD64 address);
 void print_registers(Debugger *dbg);

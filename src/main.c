@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gui.h"
 #include "haltscope.h"
 
 /* Quote one argument the way Windows programs expect to read it back. */
@@ -72,41 +73,60 @@ static const char *local_program(const char *name, char *full, DWORD size)
     return NULL;
 }
 
+static int usage(void)
+{
+    fprintf(stderr,
+            "usage: haltscope [-g] [-r] program.exe [arguments...]\n"
+            "       haltscope [-g] -p <process id>\n"
+            "  -g   show a window instead of the (hs) prompt\n"
+            "  -r   run straight away and stop only on a crash\n"
+            "  -p   attach to a program that is already running\n"
+            "\"haltscope -g\" on its own asks which program to debug.\n");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
-    int stop_at_start = 1;
-    int first = 1;
+    Request request = { .stop_at_start = 1 };
+    int window = 0, first = 1;
 
     /* keep our lines in order with the lines the debugged program prints */
     setvbuf(stdout, NULL, _IONBF, 0);
 
-    if (argc == 3 && strcmp(argv[1], "-p") == 0) {
-        char *end;
-        unsigned long process_id = strtoul(argv[2], &end, 10);
-        if (end != argv[2] && !*end && process_id)
-            return debugger_attach(process_id);
+    for (; first < argc && argv[first][0] == '-'; first++) {
+        if (strcmp(argv[first], "-g") == 0) {
+            window = 1;
+        } else if (strcmp(argv[first], "-r") == 0) {
+            request.stop_at_start = 0;
+        } else if (strcmp(argv[first], "-p") == 0 && first + 1 < argc) {
+            const char *text = argv[++first];
+            char *end;
+            request.process_id = strtoul(text, &end, 10);
+            if (end == text || *end || !request.process_id)
+                return usage();
+        } else {
+            return usage();
+        }
     }
-    if (first < argc && strcmp(argv[first], "-r") == 0) {
-        stop_at_start = 0;
-        first++;
-    }
-    if (first >= argc || argv[first][0] == '-') {
-        fprintf(stderr,
-                "usage: haltscope [-r] program.exe [arguments...]\n"
-                "       haltscope -p <process id>\n"
-                "  -r   run straight away and stop only on a crash\n"
-                "  -p   attach to a program that is already running\n");
-        return 1;
-    }
-
-    char *command_line = build_command_line(argc - first, argv + first);
-    if (!command_line)
-        return 1;
+    /* a program or a process; only the window can ask for one later */
+    if (request.process_id ? first < argc : first >= argc && !window)
+        return usage();
 
     char full_path[MAX_PATH];
-    const char *program = local_program(argv[first], full_path, sizeof full_path);
+    if (first < argc) {
+        request.command_line = build_command_line(argc - first, argv + first);
+        if (!request.command_line)
+            return 1;
+        request.program = local_program(argv[first], full_path, sizeof full_path);
+    }
 
-    int result = debugger_run(program, command_line, stop_at_start);
-    free(command_line);
+    int result;
+    if (window)
+        result = window_main(&request);
+    else if (request.process_id)
+        result = debugger_attach(request.process_id);
+    else
+        result = debugger_run(request.program, request.command_line, request.stop_at_start);
+    free(request.command_line);
     return result;
 }

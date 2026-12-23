@@ -80,27 +80,27 @@ int breakpoint_add(Debugger *dbg, DWORD64 address)
     unsigned char original;
 
     if (breakpoint_at(dbg, address)) {
-        printf("there is already a breakpoint there\n");
+        say("there is already a breakpoint there\n");
         return -1;
     }
     Breakpoint *bp = free_slot(dbg);
     if (!bp) {
-        printf("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
+        say("too many breakpoints (%d at most)\n", MAX_BREAKPOINTS);
         return -1;
     }
     /* writing int3 into data would silently corrupt it */
     if (!is_code(dbg->process, address) ||
         !ReadProcessMemory(dbg->process, (const void *)(uintptr_t)address,
                            &original, 1, NULL)) {
-        printf("0x%llx is not code\n", (unsigned long long)address);
+        say("0x%llx is not code\n", (unsigned long long)address);
         return -1;
     }
     if (original == INT3) {
-        printf("there is already an int3 instruction there\n");
+        say("there is already an int3 instruction there\n");
         return -1;
     }
     if (!write_byte(dbg->process, address, INT3)) {
-        printf("cannot write at 0x%llx (error %lu)\n",
+        say("cannot write at 0x%llx (error %lu)\n",
                (unsigned long long)address, GetLastError());
         return -1;
     }

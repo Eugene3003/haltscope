@@ -14,9 +14,12 @@ const char *source_name(const char *path)
 }
 
 static char program_folder[1024];
+static const char *checked_path;    /* last answer of source_exists */
+static int checked_answer;
 
 void source_set_program(const char *path)
 {
+    checked_path = NULL;
     size_t length = (size_t)(source_name(path) - path);
     if (length > 0 && length < sizeof program_folder) {
         memcpy(program_folder, path, length - 1);   /* without the last slash */
@@ -27,19 +30,21 @@ void source_set_program(const char *path)
 /*
  * Where the debug info says; failing that, near the program. Older debug info
  * gives relative paths, and a project may have been moved since it was built.
+ * found is where the file that opened really is.
  */
-static FILE *open_source(const char *path)
+static FILE *open_source_at(const char *path, char *found, size_t size)
 {
+    char folder[1024];
     FILE *file = fopen(path, "r");
-    char folder[1024], candidate[2048];
 
+    snprintf(found, size, "%s", path);
     snprintf(folder, sizeof folder, "%s", program_folder);
     for (int level = 0; !file && *folder && level < 3; level++) {
-        snprintf(candidate, sizeof candidate, "%s/%s", folder, path);
-        file = fopen(candidate, "r");
+        snprintf(found, size, "%s/%s", folder, path);
+        file = fopen(found, "r");
         if (!file) {
-            snprintf(candidate, sizeof candidate, "%s/%s", folder, source_name(path));
-            file = fopen(candidate, "r");
+            snprintf(found, size, "%s/%s", folder, source_name(path));
+            file = fopen(found, "r");
         }
         char *slash = folder + (source_name(folder) - folder);
         if (slash == folder)
@@ -47,6 +52,20 @@ static FILE *open_source(const char *path)
         slash[-1] = '\0';                           /* up one folder */
     }
     return file;
+}
+
+static FILE *open_source(const char *path)
+{
+    char found[2048];
+    return open_source_at(path, found, sizeof found);
+}
+
+int source_resolve(const char *path, char *found, size_t size)
+{
+    FILE *file = open_source_at(path, found, size);
+    if (file)
+        fclose(file);
+    return file != NULL;
 }
 
 /* The next line of a file without its end; the rest of a huge line is dropped. */
@@ -67,17 +86,14 @@ static int next_line(FILE *file, char *text, size_t size)
 /* Asked for every stepped instruction, so the last answer is remembered. */
 int source_exists(const char *path)
 {
-    static const char *last_path;
-    static int last_answer;
-
-    if (path != last_path) {
+    if (path != checked_path) {
         FILE *file = open_source(path);
-        last_answer = file != NULL;
+        checked_answer = file != NULL;
         if (file)
             fclose(file);
-        last_path = path;
+        checked_path = path;
     }
-    return last_answer;
+    return checked_answer;
 }
 
 int source_read_line(const char *path, int number, char *text, size_t size)
@@ -109,7 +125,7 @@ int source_list(const char *path, int first, int last, int current)
         first = 1;
     for (int i = 1; i <= last && next_line(file, text, sizeof text); i++)
         if (i >= first)
-            printf("%s %4d  %s\n", i == current ? "->" : "  ", i, text);
+            say("%s %4d  %s\n", i == current ? "->" : "  ", i, text);
     fclose(file);
     return 1;
 }

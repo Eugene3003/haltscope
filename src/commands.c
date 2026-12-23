@@ -1,6 +1,5 @@
 /* The (hs) prompt: what you can do while the program is stopped. */
 #include <ctype.h>
-#include <io.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,28 +43,6 @@ static int parse_number(const char *text, DWORD64 *value)
     return *end == '\0';
 }
 
-/* The register called name, inside a set read from a thread. */
-static DWORD64 *register_slot(Registers *registers, const char *name, int bits)
-{
-    static const char *const wide[16] = {
-        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
-        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
-    };
-    static const char *const narrow[8] = {
-        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
-    };
-    const char *const *names = bits == 64 ? wide : narrow;
-
-    if (strcmp(name, bits == 64 ? "rip" : "eip") == 0)
-        return &registers->ip;
-    if (strcmp(name, "efl") == 0)
-        return &registers->flags;
-    for (int i = 0; i < (bits == 64 ? 16 : 8); i++)
-        if (strcmp(name, names[i]) == 0)
-            return &registers->general[i];
-    return NULL;
-}
-
 static int register_value(Debugger *dbg, const char *name, DWORD64 *value)
 {
     Registers registers;
@@ -95,12 +72,12 @@ static int parse_line_address(Debugger *dbg, const char *text, const char *colon
     if (!lines_find(dbg->process, file, (int)line, address, &found_line))
         return 0;
     if (found_line != (int)line)
-        printf("no code on line %d, using line %d\n", (int)line, found_line);
+        say("no code on line %d, using line %d\n", (int)line, found_line);
     return 1;
 }
 
 /* "main", "main+0x10", "file.c:12", "0x7ff6a1b21000" or "$rsp+8" */
-static int parse_address(Debugger *dbg, const char *text, DWORD64 *address)
+int parse_address(Debugger *dbg, const char *text, DWORD64 *address)
 {
     char name[256];
     DWORD64 offset = 0;
@@ -137,10 +114,10 @@ static void print_source_line(const SourceLine *source)
 {
     char text[256];
 
-    printf("    %s:%d", source_name(source->file), source->line);
+    say("    %s:%d", source_name(source->file), source->line);
     if (source_read_line(source->file, source->line, text, sizeof text))
-        printf("    %s", text + strspn(text, " \t"));
-    printf("\n");
+        say("    %s", text + strspn(text, " \t"));
+    say("\n");
 }
 
 /* Where the program is, the instruction there and the source line. */
@@ -152,9 +129,9 @@ void print_location(Debugger *dbg, DWORD64 address)
 
     symbols_describe(dbg->process, address, where, sizeof where);
     if (disasm_at(dbg, address, &insn))
-        printf("%s:  %s\n", where, insn.text);
+        say("%s:  %s\n", where, insn.text);
     else
-        printf("%s\n", where);
+        say("%s\n", where);
     if (lines_at(dbg->process, address, &source))
         print_source_line(&source);
 }
@@ -164,35 +141,27 @@ void print_hit(Debugger *dbg, DWORD thread_id, const Breakpoint *bp)
 {
     const Thread *thread = find_thread(dbg, thread_id);
 
-    printf("breakpoint %d hit", (int)(bp - dbg->breakpoints) + 1);
+    say("breakpoint %d hit", (int)(bp - dbg->breakpoints) + 1);
     if (thread && thread->number != 1)
-        printf(" in thread %d", thread->number);
-    printf(": ");
+        say(" in thread %d", thread->number);
+    say(": ");
 }
 
 void print_registers(Debugger *dbg)
 {
-    static const char *const wide[] = {
-        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rip", "rsp", "rbp",
-        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
-    };
-    static const char *const narrow[] = {
-        "eax", "ebx", "ecx", "edx", "esi", "edi", "eip", "esp", "ebp",
-    };
-    const char *const *order = dbg->bits == 64 ? wide : narrow;
-    size_t count = dbg->bits == 64 ? sizeof wide / sizeof *wide : sizeof narrow / sizeof *narrow;
-    int digits = dbg->bits / 4;
     Registers registers;
+    int digits = dbg->bits / 4;
+    const char *name;
 
     if (!registers_read(dbg, dbg->current_thread, &registers)) {
-        printf("cannot read the registers\n");
+        say("cannot read the registers\n");
         return;
     }
-    for (size_t i = 0; i < count; i++)
-        printf("  %-3s %0*llx%s", order[i], digits,
-               (unsigned long long)*register_slot(&registers, order[i], dbg->bits),
-               i % 3 == 2 ? "\n" : "");
-    printf("  efl %0*llx\n", digits, (unsigned long long)registers.flags);
+    for (int i = 0; (name = register_name(dbg->bits, i)) != NULL; i++)
+        say("  %-3s %0*llx%s", name, digits,
+            (unsigned long long)*register_slot(&registers, name, dbg->bits),
+            i % 3 == 2 ? "\n" : "");
+    say("  efl %0*llx\n", digits, (unsigned long long)registers.flags);
 }
 
 /* The chain of callers, newest first. */
@@ -206,11 +175,11 @@ void print_stack(Debugger *dbg)
         SourceLine source;
 
         symbols_describe(dbg->process, frames[i], where, sizeof where);
-        printf("  #%d %s", i, where);
+        say("  #%d %s", i, where);
         /* callers hold the return address: the line is that of the call before it */
         if (lines_at(dbg->process, frames[i] - (i > 0), &source))
-            printf(" at %s:%d", source_name(source.file), source.line);
-        printf("\n");
+            say(" at %s:%d", source_name(source.file), source.line);
+        say("\n");
     }
 }
 
@@ -222,22 +191,26 @@ static void print_memory(Debugger *dbg, DWORD64 address, size_t count)
         DWORD64 line = address + done;
 
         if (!ReadProcessMemory(dbg->process, (const void *)(uintptr_t)line, bytes, n, NULL)) {
-            printf("cannot read memory at 0x%llx\n", (unsigned long long)line);
+            say("cannot read memory at 0x%llx\n", (unsigned long long)line);
             return;
         }
         breakpoint_mask(dbg, line, bytes, n);
 
-        printf("0x%0*llx ", dbg->bits / 4, (unsigned long long)line);
+        char text[128];
+        int used = snprintf(text, sizeof text, "0x%0*llx ", dbg->bits / 4,
+                            (unsigned long long)line);
         for (size_t i = 0; i < 16; i++) {
+            const char *gap = i == 8 ? " " : "";
             if (i < n)
-                printf("%s %02x", i == 8 ? " " : "", bytes[i]);
+                used += snprintf(text + used, sizeof text - (size_t)used, "%s %02x", gap, bytes[i]);
             else
-                printf("%s   ", i == 8 ? " " : "");
+                used += snprintf(text + used, sizeof text - (size_t)used, "%s   ", gap);
         }
-        printf("  |");
+        used += snprintf(text + used, sizeof text - (size_t)used, "  |");
         for (size_t i = 0; i < n; i++)
-            putchar(bytes[i] >= 32 && bytes[i] < 127 ? bytes[i] : '.');
-        printf("|\n");
+            text[used++] = bytes[i] >= 32 && bytes[i] < 127 ? (char)bytes[i] : '.';
+        text[used] = '\0';
+        say("%s|\n", text);
     }
 }
 
@@ -250,11 +223,11 @@ static void list_breakpoints(Debugger *dbg)
             continue;
         char where[512];
         symbols_describe(dbg->process, bp->address, where, sizeof where);
-        printf("  %d  %s\n", i + 1, where);
+        say("  %d  %s\n", i + 1, where);
         shown++;
     }
     if (!shown)
-        printf("no breakpoints\n");
+        say("no breakpoints\n");
 }
 
 static void list_threads(Debugger *dbg)
@@ -268,12 +241,12 @@ static void list_threads(Debugger *dbg)
 
         if (known)
             symbols_describe(dbg->process, registers.ip, where, sizeof where);
-        printf("%c %2d  id %-6lu %s",
+        say("%c %2d  id %-6lu %s",
                thread->id == dbg->current_thread ? '*' : ' ',
                thread->number, thread->id, where);
         if (known && lines_at(dbg->process, registers.ip, &source))
-            printf(" at %s:%d", source_name(source.file), source.line);
-        printf("\n");
+            say(" at %s:%d", source_name(source.file), source.line);
+        say("\n");
     }
 }
 
@@ -293,13 +266,13 @@ static void show_threads(Debugger *dbg, const char *wanted)
                 continue;
             dbg->current_thread = dbg->threads[i].id;
             if (registers_read(dbg, dbg->current_thread, &registers)) {
-                printf("thread %d: ", dbg->threads[i].number);
+                say("thread %d: ", dbg->threads[i].number);
                 print_location(dbg, registers.ip);
             }
             return;
         }
     }
-    printf("there is no thread %s (t lists them)\n", wanted);
+    say("there is no thread %s (t lists them)\n", wanted);
 }
 
 /* A number, a negative number, or anything parse_address understands. */
@@ -318,22 +291,22 @@ static void set_register(Debugger *dbg, const char *name, const char *text)
     DWORD64 value, *slot;
 
     if (!name || !text) {
-        printf("usage: set <register> <value>\n");
+        say("usage: set <register> <value>\n");
         return;
     }
     if (!registers_read(dbg, dbg->current_thread, &registers))
         return;
     slot = register_slot(&registers, name + (*name == '$'), dbg->bits);
     if (!slot) {
-        printf("unknown register: %s\n", name);
+        say("unknown register: %s\n", name);
     } else if (!parse_value(dbg, text, &value)) {
-        printf("unknown value: %s\n", text);
+        say("unknown value: %s\n", text);
     } else {
         *slot = value;
         if (registers_write(dbg, dbg->current_thread, &registers))
-            printf("%s = 0x%llx\n", name + (*name == '$'), (unsigned long long)value);
+            say("%s = 0x%llx\n", name + (*name == '$'), (unsigned long long)value);
         else
-            printf("cannot set %s\n", name);
+            say("cannot set %s\n", name);
     }
 }
 
@@ -345,18 +318,18 @@ static void write_memory(Debugger *dbg, const char *where, const char *byte)
     DWORD64 address;
 
     if (!where || !byte) {
-        printf("usage: w <address> <hex bytes>, for example w $rsp 41 42\n");
+        say("usage: w <address> <hex bytes>, for example w $rsp 41 42\n");
         return;
     }
     if (!parse_address(dbg, where, &address)) {
-        printf("unknown name or address: %s\n", where);
+        say("unknown name or address: %s\n", where);
         return;
     }
     for (; byte; byte = strtok(NULL, " \t\r\n")) {
         size_t length = strlen(byte);
         if (count == sizeof bytes || length > 2 ||
             strspn(byte, "0123456789abcdefABCDEF") != length) {
-            printf("bytes are one or two hex digits each, %d at most\n",
+            say("bytes are one or two hex digits each, %d at most\n",
                    (int)sizeof bytes);
             return;
         }
@@ -365,7 +338,7 @@ static void write_memory(Debugger *dbg, const char *where, const char *byte)
     if (memory_write(dbg, address, bytes, count))
         print_memory(dbg, address, count);
     else
-        printf("cannot write memory at 0x%llx\n", (unsigned long long)address);
+        say("cannot write memory at 0x%llx\n", (unsigned long long)address);
 }
 
 /* The address given, or where the current thread is if none was. */
@@ -376,7 +349,7 @@ static int address_or_here(Debugger *dbg, const char *where, DWORD64 *address)
     if (where) {
         if (parse_address(dbg, where, address))
             return 1;
-        printf("unknown name or address: %s\n", where);
+        say("unknown name or address: %s\n", where);
         return 0;
     }
     if (!registers_read(dbg, dbg->current_thread, &registers))
@@ -417,19 +390,19 @@ static void set_breakpoint(Debugger *dbg, const char *where)
 {
     DWORD64 address;
     if (!where) {
-        printf("usage: b <name or address>\n");
+        say("usage: b <name or address>\n");
     } else if (!parse_address(dbg, where, &address)) {
-        printf("unknown name or address: %s\n", where);
+        say("unknown name or address: %s\n", where);
     } else {
         int number = breakpoint_add(dbg, address);
         if (number > 0) {
             char text[512];
             SourceLine source;
             symbols_describe(dbg->process, address, text, sizeof text);
-            printf("breakpoint %d at %s", number, text);
+            say("breakpoint %d at %s", number, text);
             if (lines_at(dbg->process, address, &source))
-                printf(" at %s:%d", source_name(source.file), source.line);
-            printf("\n");
+                say(" at %s:%d", source_name(source.file), source.line);
+            say("\n");
         }
     }
 }
@@ -438,11 +411,11 @@ static void show_memory(Debugger *dbg, const char *where, const char *length)
 {
     DWORD64 address, count = 64;
     if (!where) {
-        printf("usage: x <address> [bytes]\n");
+        say("usage: x <address> [bytes]\n");
     } else if (!parse_address(dbg, where, &address)) {
-        printf("unknown name or address: %s\n", where);
+        say("unknown name or address: %s\n", where);
     } else if (length && (!parse_number(length, &count) || count == 0 || count > MAX_DUMP)) {
-        printf("the length must be 1 to %d\n", MAX_DUMP);
+        say("the length must be 1 to %d\n", MAX_DUMP);
     } else {
         print_memory(dbg, address, (size_t)count);
     }
@@ -454,7 +427,7 @@ static void show_assembly(Debugger *dbg, const char *where, const char *length)
     if (!address_or_here(dbg, where, &address))
         return;
     if (length && (!parse_number(length, &count) || count == 0 || count > MAX_LISTING)) {
-        printf("the count must be 1 to %d\n", MAX_LISTING);
+        say("the count must be 1 to %d\n", MAX_LISTING);
     } else {
         disasm_print(dbg, address, (int)count);
     }
@@ -473,9 +446,9 @@ static void show_source(Debugger *dbg, const char *where)
         found = lines_at(dbg->process, address, &source);
 
     if (!found)
-        printf("no source line information there (build with gcc -g)\n");
+        say("no source line information there (build with gcc -g)\n");
     else if (!source_list(source.file, source.line - 5, source.line + 5, source.line))
-        printf("cannot open %s\n", source.file);
+        say("cannot open %s\n", source.file);
 }
 
 Action commands_prompt(Debugger *dbg)
@@ -483,20 +456,9 @@ Action commands_prompt(Debugger *dbg)
     char line[512];
 
     for (;;) {
-        printf("(hs) ");
-        if (!fgets(line, sizeof line, stdin)) {
-            /* Ctrl+C interrupts the reading; its handler needs a moment */
-            Sleep(50);
-            printf("\n");
-            if (pause_key_pressed()) {
-                clearerr(stdin);
-                continue;
-            }
-            /* end of input: let a crashed program finish, otherwise quit */
+        if (!ui_read_command(dbg, line, sizeof line))
+            /* no more commands: let a crashed program finish, otherwise quit */
             return dbg->crashed ? ACTION_CONTINUE : ACTION_QUIT;
-        }
-        if (!_isatty(_fileno(stdin)))
-            printf("%s", line);         /* so that piped sessions read well */
 
         const char *command = strtok(line, " \t\r\n");
         const char *first = strtok(NULL, " \t\r\n");
@@ -506,8 +468,9 @@ Action commands_prompt(Debugger *dbg)
 
         Action action;
         if (is_move(command, &action)) {
+            ui_resumed();
             if (dbg->crashed) {
-                printf("the program crashed and cannot go on; it will exit now\n");
+                say("the program crashed and cannot go on; it will exit now\n");
                 return ACTION_CONTINUE;
             }
             return action;
@@ -522,11 +485,11 @@ Action commands_prompt(Debugger *dbg)
         } else if (is(command, "d", "delete")) {
             DWORD64 number;
             if (!first || !parse_number(first, &number))
-                printf("usage: d <number from bl>\n");
+                say("usage: d <number from bl>\n");
             else if (number <= MAX_BREAKPOINTS && breakpoint_delete(dbg, (int)number))
-                printf("deleted breakpoint %d\n", (int)number);
+                say("deleted breakpoint %d\n", (int)number);
             else
-                printf("there is no breakpoint %s\n", first);
+                say("there is no breakpoint %s\n", first);
         } else if (is(command, "r", "regs")) {
             print_registers(dbg);
         } else if (is(command, "bt", "stack")) {
@@ -544,9 +507,9 @@ Action commands_prompt(Debugger *dbg)
         } else if (strcmp(command, "set") == 0) {
             set_register(dbg, first, second);
         } else if (is(command, "h", "help")) {
-            printf("%s", HELP);
+            say("%s", HELP);
         } else {
-            printf("unknown command: %s (h for help)\n", command);
+            say("unknown command: %s (h for help)\n", command);
         }
     }
 }

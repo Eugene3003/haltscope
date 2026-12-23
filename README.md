@@ -1,6 +1,6 @@
 # haltscope
 
-A small debugger for Windows programs, written in C. It runs on 64-bit Windows and debugs both 64-bit and 32-bit programs.
+A small debugger for Windows programs, written in C, with an optional window written in C++. It runs on 64-bit Windows and debugs both 64-bit and 32-bit programs.
 
 Run a program under haltscope to see why it crashed, or stop it at a function and look inside.
 
@@ -14,6 +14,7 @@ Run a program under haltscope to see why it crashed, or stop it at a function an
 - **Pause, attach, detach:** Ctrl+C pauses a running program; attach to one that is already running, or let one go
 - **Disassembly:** the instruction at every stop, with function names and strings labelled
 - **Source lines:** for programs built with `gcc -g` (or with a PDB file), stops show the file, line and code, and breakpoints can be set by line
+- **A window, if you like:** source, assembly, registers, call stack, threads, breakpoints and memory side by side
 - Shows the program's `OutputDebugString` messages
 
 ## Build
@@ -29,6 +30,10 @@ Then run `build.bat`. The result is a single `haltscope.exe`.
     haltscope program.exe [arguments]       pause before the program starts
     haltscope -r program.exe [arguments]    run at once, stop only if it crashes
     haltscope -p <process id>               attach to a program that is already running
+    haltscope -g program.exe [arguments]    the same, in a window
+    haltscope -g                            a window that asks which program
+
+`-g` goes together with `-r` and `-p` too.
 
 Commands at the `(hs)` prompt:
 
@@ -57,6 +62,20 @@ Commands at the `(hs)` prompt:
 
 Where there is no line information, `s` and `n` step one instruction.
 
+## The window
+
+| Key | What it does |
+|---|---|
+| F5 | continue |
+| F6 | pause |
+| F10, F11 | step over, step into |
+| Shift+F11 | run until the current function returns |
+| F8, F7 | step one instruction, over or into calls |
+| F9 | set or remove a breakpoint on the selected line or instruction |
+| Shift+F5 | stop (an attached program is let go instead) |
+
+Double-click a source line or an instruction to set or remove a breakpoint, a register to change it, a thread to look at it, and a stack frame or breakpoint to see its source. The box at the bottom takes every command of the `(hs)` prompt, and what the program prints goes to the console haltscope was started from.
+
 ## Example
 
 A program that writes through a NULL pointer:
@@ -78,6 +97,7 @@ A program that writes through a NULL pointer:
 - Function names need gcc's symbol table (not removed with `-s`), a PDB file or DLL exports
 - C++ names from g++ are shown mangled
 - Does not follow child processes
+- The window debugs one program each time it is opened
 
 ## License
 

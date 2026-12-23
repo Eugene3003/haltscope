@@ -158,6 +158,45 @@ void set_instruction_pointer(Debugger *dbg, DWORD thread_id, DWORD64 address)
     }
 }
 
+/* Register names in the order they are shown; NULL after the last. */
+const char *register_name(int bits, int index)
+{
+    static const char *const wide[] = {
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rip", "rsp", "rbp",
+        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+    static const char *const narrow[] = {
+        "eax", "ebx", "ecx", "edx", "esi", "edi", "eip", "esp", "ebp",
+    };
+    int count = bits == 64 ? (int)(sizeof wide / sizeof *wide)
+                           : (int)(sizeof narrow / sizeof *narrow);
+    if (index < 0 || index >= count)
+        return NULL;
+    return bits == 64 ? wide[index] : narrow[index];
+}
+
+/* The register called name, inside a set read from a thread. */
+DWORD64 *register_slot(Registers *registers, const char *name, int bits)
+{
+    static const char *const wide[16] = {
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+    static const char *const narrow[8] = {
+        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+    };
+    const char *const *names = bits == 64 ? wide : narrow;
+
+    if (strcmp(name, bits == 64 ? "rip" : "eip") == 0)
+        return &registers->ip;
+    if (strcmp(name, "efl") == 0)
+        return &registers->flags;
+    for (int i = 0; i < (bits == 64 ? 16 : 8); i++)
+        if (strcmp(name, names[i]) == 0)
+            return &registers->general[i];
+    return NULL;
+}
+
 /* ---- memory ----------------------------------------------------------- */
 
 /* Writes the user asked for, even into pages the program cannot write. */
@@ -200,7 +239,7 @@ static int add_skipped_caller(Debugger *dbg, DWORD64 ip, DWORD64 sp,
     breakpoint_mask(dbg, ip - 1, code, sizeof code);
 
     if (code[1] == 0x55 || code[1] == 0xC3 || code[1] == 0xC2 ||   /* push ebp, ret */
-        symbols_starts_function(ip))
+        symbols_function_start(ip) == ip)
         where = sp;
     else if (code[0] == 0x55 &&                                    /* mov ebp, esp */
              ((code[1] == 0x89 && code[2] == 0xE5) || (code[1] == 0x8B && code[2] == 0xEC)))

@@ -18,11 +18,16 @@ static BOOL WINAPI on_console_key(DWORD type)
     if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT)
         return FALSE;               /* closing the window still ends us */
     InterlockedExchange(&pressed, 1);
+    pause_now();
+    return TRUE;
+}
 
+/* A new thread in the program runs an int3, which stops it. */
+void pause_now(void)
+{
     HANDLE process = running;
     if (process && !InterlockedExchange(&requested, 1))
-        DebugBreakProcess(process); /* a new thread in there runs an int3 */
-    return TRUE;
+        DebugBreakProcess(process);
 }
 
 void pause_setup(void)
